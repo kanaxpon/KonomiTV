@@ -340,6 +340,12 @@ class Videos {
     }
 
 
+    /** シークプレビューと切り抜き編集で共有するタイル画像の URL を返す。 */
+    static getThumbnailTileURL(video_id: number): string {
+        return `${Utils.api_base_url}/videos/${video_id}/thumbnail/tiled`;
+    }
+
+
     /**
      * キャプチャの画像を、録画番組の代表サムネイルにする
      * @param video_id 録画番組の ID

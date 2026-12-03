@@ -557,13 +557,13 @@ class PlayerController {
                         quality: qualities,
                         defaultQuality: default_quality,
                         thumbnails: tile_info !== null ? {
-                            url: `${Utils.api_base_url}/videos/${player_store.recorded_program.id}/thumbnail/tiled`,
+                            url: Videos.getThumbnailTileURL(player_store.recorded_program.id),
                             interval: tile_info.interval_sec,
                             width: tile_info.tile_width,
                             height: tile_info.tile_height,
                             columnCount: tile_info.column_count,
                         } : {
-                            url: `${Utils.api_base_url}/videos/${player_store.recorded_program.id}/thumbnail/tiled`,
+                            url: Videos.getThumbnailTileURL(player_store.recorded_program.id),
                             interval: (() => {
                                 // 以下のロジックは server/app/metadata/ThumbnailGenerator.py の旧仕様と同一
                                 // 録画番組の長さ (分単位で切り捨て)

@@ -47,7 +47,8 @@
         </div>
         <VideoClipDialog v-if="canShowClip" :key="playerStore.recorded_program.id" v-model="isClipDialogShown"
             :program="playerStore.recorded_program" :get-playback-position="getPlaybackPosition"
-            @seek="seekClipPosition" @preview="previewClip" />
+            :get-preview-video="getCurrentVideo" :preview-playing="isClipPreviewPlaying"
+            @seek="seekClipPosition" @preview="previewClip" @pause-preview="pauseClipPreview" />
     </div>
 </template>
 <script setup lang="ts">
@@ -76,6 +77,7 @@ const settingsStore = useSettingsStore();
 
 const dplayerRoot = ref<HTMLDivElement | null>(null);
 const isClipDialogShown = ref(false);
+const isClipPreviewPlaying = ref(false);
 const canShowClip = computed(() => props.playback_mode === 'Video'
     && playerStore.offline_video === null
     && playerStore.recorded_program.id > 0
@@ -94,12 +96,19 @@ const openClipDialog = () => {
         Message.warning('切り抜きを使うにはログインしてください。');
         return;
     }
-    stopClipPreview?.();
+    pauseClipPreview();
+    getCurrentVideo()?.pause();
     isClipDialogShown.value = true;
 };
 
+const pauseClipPreview = () => {
+    if (!isClipPreviewPlaying.value) return;
+    stopClipPreview?.();
+    getCurrentVideo()?.pause();
+};
+
 const seekClipPosition = (seconds: number) => {
-    isClipDialogShown.value = false;
+    stopClipPreview?.();
     playerStore.event_emitter.emit('SeekRequest', {playback_position: seconds, autoplay: false});
 };
 
@@ -110,7 +119,7 @@ const previewClip = (startSeconds: number, endSeconds: number) => {
         return;
     }
     stopClipPreview?.();
-    isClipDialogShown.value = false;
+    isClipPreviewPlaying.value = true;
     const recordingId = playerStore.recorded_program.id;
     const listeners = new AbortController();
     let frame = 0;
@@ -120,12 +129,12 @@ const previewClip = (startSeconds: number, endSeconds: number) => {
         listeners.abort();
         cancelAnimationFrame(frame);
         stopClipPreview = null;
+        isClipPreviewPlaying.value = false;
     };
     stopClipPreview = stop;
     const finish = () => {
         stop();
         playerStore.event_emitter.emit('SeekRequest', {playback_position: endSeconds, autoplay: false});
-        isClipDialogShown.value = true;
     };
     const tick = () => {
         // 画質切替や録画の切替後は、元の範囲による停止を解除する
@@ -159,7 +168,10 @@ watch([canShowClip, () => playerStore.recorded_program.id], () => {
     isClipDialogShown.value = false;
     stopClipPreview?.();
 });
-onBeforeUnmount(() => stopClipPreview?.());
+watch(isClipDialogShown, (shown) => {
+    if (!shown) pauseClipPreview();
+});
+onBeforeUnmount(pauseClipPreview);
 
 // watch-player__dplayer-setting-cover がクリックされたとき、設定パネルを閉じる
 const handleSettingCoverClick = () => {
