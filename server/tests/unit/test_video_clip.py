@@ -1,0 +1,110 @@
+import asyncio
+import shutil
+import subprocess
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Literal
+from unittest.mock import Mock
+from uuid import uuid4
+
+import pytest
+
+from app.constants import LIBRARY_PATH
+from app.models.RecordedProgram import RecordedProgram
+from app.schemas import VideoClip, VideoClipCreateRequest
+from app.streams import VideoClipJobs
+from app.streams.VideoClipEncodingTask import VideoClipEncodingTask
+
+
+@pytest.mark.parametrize('container_format', ['MPEG-TS', 'MPEG-4'])
+async def test_clip_preserves_requested_frames_and_audio(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    container_format: Literal['MPEG-TS', 'MPEG-4'],
+) -> None:
+    """ キーフレーム間の範囲を切り出し、指定した映像と音声トラックが得られることを確認する。 """
+
+    for binary, executable in (('FFmpeg', 'ffmpeg'), ('FFprobe', 'ffprobe')):
+        if not Path(LIBRARY_PATH[binary]).is_file():
+            fallback = shutil.which(executable)
+            if fallback is None:
+                pytest.skip(f'{binary} is not available')
+            monkeypatch.setitem(LIBRARY_PATH, binary, fallback)
+
+    # 映像は12秒ずつの赤・緑・青、音声は2トラック。先頭キーフレーム間の緑だけを保存する
+    source = tmp_path / ('source.ts' if container_format == 'MPEG-TS' else 'source.mp4')
+    await asyncio.to_thread(
+        subprocess.run,
+        [
+            LIBRARY_PATH['FFmpeg'], '-v', 'error', '-filter_complex_threads', '1',
+            '-f', 'lavfi', '-i', 'color=red:s=64x64:r=25:d=12',
+            '-f', 'lavfi', '-i', 'color=green:s=64x64:r=25:d=12',
+            '-f', 'lavfi', '-i', 'color=blue:s=64x64:r=25:d=12',
+            '-f', 'lavfi', '-i', 'sine=440:sample_rate=48000:d=36',
+            '-f', 'lavfi', '-i', 'sine=880:sample_rate=48000:d=36',
+            '-filter_complex', '[0:v][1:v][2:v]concat=n=3:v=1:a=0[v]', '-map', '[v]',
+            '-map', '3:a', '-map', '4:a', '-c:v', 'libx264', '-threads', '1', '-g', '150',
+            '-sc_threshold', '0', '-c:a', 'aac', str(source),
+        ],
+        check=True,
+    )
+    program = Mock(spec=RecordedProgram, channel=None, primary_audio_type='2/0モード (ステレオ)')
+    program.recorded_video.container_format = container_format
+    target = tmp_path / 'result.part'
+    clip = VideoClip(
+        id=uuid4().hex, video_id=1, start_position_ms=14240, end_position_ms=15760, quality='Standard', filename='test.mp4',
+    )
+    task = VideoClipEncodingTask(program, source, target, clip)
+    await task.run()
+    media = await task.probe(target, 'mov')
+    assert [stream.get('codec_name') for stream in media.get('streams', [])] == ['h264', 'aac', 'aac']
+    assert abs(float(media['format']['duration']) - 1.52) < 0.05
+    assert all(abs(float(stream.get('start_time', 'nan'))) < 0.05 for stream in media.get('streams', []))
+
+    # 先頭と末尾を含む全フレームの中央画素を検査する
+    frames = await asyncio.to_thread(
+        subprocess.check_output,
+        [LIBRARY_PATH['FFmpeg'], '-v', 'error', '-threads', '1', '-i', str(target), '-map', '0:v:0',
+         '-vf', 'crop=2:2:30:30', '-pix_fmt', 'rgb24', '-f', 'rawvideo', '-'],
+    )
+    assert len(frames) == 38 * 12
+    assert all(frames[offset + 1] > 100 and frames[offset] < 12 and frames[offset + 2] < 12
+               for offset in range(0, len(frames), 3))
+
+
+def test_clip_download_name_and_token() -> None:
+    """ 添付名の正規化と、異なるトークンでのアクセス拒否を確認する。 """
+
+    program = RecordedProgram(id=1, title='テスト/番組')
+    request = VideoClipCreateRequest(start_position_ms=1000, end_position_ms=2200)
+    filename = VideoClipJobs.FormatClipFilename(program, request)
+    assert filename == 'テスト_番組_00-00-01.000-00-00-02.200.mp4'
+    request.filename = 'CON.mp4'
+    assert VideoClipJobs.FormatClipFilename(program, request) == '_CON.mp4'
+    clip = VideoClip(
+        id=uuid4().hex, video_id=1, start_position_ms=1000, end_position_ms=2200, quality='Standard', filename=filename,
+        state='Completed',
+    )
+    clip.expires_at = datetime.now(UTC) + VideoClipJobs.RETENTION
+    job = VideoClipJobs.VideoClipJob(clip, 1)
+    token = job.issueDownloadToken()
+    assert job.acceptsDownloadToken(token)
+    assert not job.acceptsDownloadToken(job.issueDownloadToken() + 'invalid')
+    assert not job.acceptsDownloadToken(token)
+
+
+async def test_clip_startup_removes_only_managed_output(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """ ジョブ情報が失われた再起動時に、切り抜き用ファイルだけを回収する。 """
+
+    monkeypatch.setattr(VideoClipJobs, 'CLIP_DIR', tmp_path)
+    stale = tmp_path / f'{uuid4().hex}.part'
+    unrelated = tmp_path / 'existing.mp4'
+    stale.touch()
+    unrelated.touch()
+    manager = VideoClipJobs.VideoClipJobs()
+    await manager.start()
+    try:
+        assert not stale.exists()
+        assert unrelated.exists()
+    finally:
+        await manager.stop()

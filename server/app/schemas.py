@@ -249,6 +249,31 @@ class RecordedPrograms(BaseModel):
     total: int
     recorded_programs: list[RecordedProgram]
 
+VideoClipQuality = Literal['High', 'Standard', 'Low']
+VideoClipState = Literal['Running', 'Finalizing', 'Completed', 'Cancelling', 'Cancelled', 'Failed']
+
+
+class VideoClip(BaseModel):
+    id: str
+    video_id: int
+    start_position_ms: int
+    end_position_ms: int
+    quality: VideoClipQuality
+    filename: str
+    state: VideoClipState = 'Running'
+    processed_ms: int = 0
+    encoder: Literal['FFmpeg', 'QSV'] | None = None
+    expires_at: datetime | None = None
+    error_code: str | None = None
+
+
+class VideoClipCreateRequest(BaseModel):
+    start_position_ms: Annotated[int, Field(strict=True, ge=0)]
+    end_position_ms: Annotated[int, Field(strict=True, gt=0)]
+    quality: VideoClipQuality = 'Standard'
+    filename: Annotated[str, StringConstraints(max_length=240)] | None = None
+
+
 class OfflineVideoStreamMetadata(BaseModel):
     # 保存対象の録画番組 ID
     video_id: int

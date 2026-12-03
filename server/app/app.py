@@ -44,6 +44,7 @@ from app.routers import (
     VideoStreamsRouter,
 )
 from app.streams.LiveStream import LiveStream
+from app.streams.VideoClipJobs import VIDEO_CLIP_JOBS
 from app.utils.edcb.EDCBTuner import EDCBTuner
 from app.utils.FastAPITaskUtil import repeat_every
 from app.utils.TorneClient import TorneClient
@@ -284,6 +285,11 @@ async def UpdateChannelJikkyoStatus():
 async def UpdateToruCounts():
     await TorneClient.updateToruCounts()
 
+# 切り抜き出力を初期化する
+@app.on_event('startup')
+async def StartupVideoClipJobs():
+    await VIDEO_CLIP_JOBS.start()
+
 # サーバーの終了時に実行する
 cleanup = False
 @app.on_event('shutdown')
@@ -294,6 +300,9 @@ async def Shutdown():
     if cleanup is True:
         return
     cleanup = True
+
+    # 実行中の切り抜きを停止してから、サーバーを終了する
+    await VIDEO_CLIP_JOBS.stop()
 
     # 全てのライブストリームを終了する
     for live_stream in LiveStream.getAllLiveStreams():

@@ -1,0 +1,321 @@
+import asyncio
+import json
+import os
+import shutil
+from collections.abc import Callable
+from pathlib import Path
+from typing import NotRequired, TypedDict, cast
+
+import anyio
+
+from app import logging
+from app.config import Config
+from app.constants import LIBRARY_PATH
+from app.models.RecordedProgram import RecordedProgram
+from app.schemas import VideoClip
+
+
+# 通常の録画再生とリソースを共有するため、最大ビットレートと最低空き容量に上限・下限を設ける
+VIDEO_MAX_RATE = 40_000_000
+DISK_RESERVE_BYTES = 512 * 1024**2
+# 映像・音声をデコードしてから切るために開始点より少し前から読み込む
+PREROLL_SECONDS = 10
+
+
+class ClipMediaStream(TypedDict):
+    index: int
+    codec_type: str
+    codec_name: NotRequired[str]
+    pix_fmt: NotRequired[str]
+    channels: NotRequired[int]
+    start_time: NotRequired[str]
+    duration: NotRequired[str]
+
+
+class ClipMediaProgram(TypedDict):
+    program_id: int
+    streams: list[ClipMediaStream]
+
+
+class ClipMediaInfo(TypedDict):
+    streams: NotRequired[list[ClipMediaStream]]
+    programs: NotRequired[list[ClipMediaProgram]]
+    format: dict[str, str]
+
+
+class VideoClipEncodingError(Exception):
+    """ 切り抜き API で扱う変換エラー。 """
+
+
+class VideoClipEncodingTask:
+    """ 録画の指定区間を一時 MP4 に変換する。 """
+
+    def __init__(self, program: RecordedProgram, source: Path, output: Path, clip: VideoClip) -> None:
+        """
+        Args:
+            program: 録画メタデータ。入力の放送サービスと音声の選択に使う。
+            source: 録画ルート配下で実ファイルへ解決済みの入力パス。
+            output: ジョブ専用の一時出力パス。
+            clip: ジョブの進捗と使用エンコーダーを保持する API モデル。
+        Returns:
+            None
+        """
+
+        # 実行中に参照する録画情報と変換先を保持する
+        self.program = program
+        self.source = source
+        self.output = output
+        self.clip = clip
+
+    async def run(self) -> None:
+        """
+        変換して一時出力の映像・音声と長さを検査する。
+
+        Returns:
+            None
+        """
+
+        # プローブ結果から、対象 TS サービスに対応する映像・音声のストリーム番号を確定する
+        input_format = 'mpegts' if self.program.recorded_video.container_format == 'MPEG-TS' else 'mov'
+        info = await self.probe(self.source, input_format)
+        streams = info.get('streams', [])
+        if self.program.recorded_video.container_format == 'MPEG-TS' and self.program.channel is not None:
+            service_id = self.program.channel.service_id
+            for service in info.get('programs', []):
+                if service.get('program_id') == service_id:
+                    streams = service.get('streams', [])
+                    break
+            else:
+                if len(info.get('programs', [])) > 1:
+                    raise VideoClipEncodingError('InputServiceUnavailable')
+        elif self.program.recorded_video.container_format == 'MPEG-TS' and len(info.get('programs', [])) > 1:
+            raise VideoClipEncodingError('InputServiceUnavailable')
+        video = next((stream for stream in streams if stream.get('codec_type') == 'video'), None)
+        audio = [stream for stream in streams if stream.get('codec_type') == 'audio']
+        if video is None or not audio:
+            raise VideoClipEncodingError('InputStreamsUnavailable')
+
+        # MPEG-TS では映像・音声で開始 PTS が異なり得る。録画再生に合わせ、映像先頭を時刻の基準にする
+        start_seconds = self.clip.start_position_ms / 1000
+        if self.program.recorded_video.container_format == 'MPEG-TS':
+            try:
+                start_seconds += float(video.get('start_time', info['format']['start_time'])) - float(info['format']['start_time'])
+            except (KeyError, ValueError, TypeError):
+                pass
+        duration = (self.clip.end_position_ms - self.clip.start_position_ms) / 1000
+        seek_seconds = max(0.0, start_seconds - PREROLL_SECONDS)
+        trim_seconds = max(0.0, start_seconds - seek_seconds)
+
+        arguments = ['-fflags', '+genpts', '-threads', '2']
+        if seek_seconds > 0:
+            arguments += ['-ss', f'{seek_seconds:.6f}']
+        arguments += ['-protocol_whitelist', 'file', '-f', input_format, '-i', str(self.source), '-ss', f'{trim_seconds:.6f}', '-t', f'{duration:.6f}',
+                      '-map', f'0:{video["index"]}']
+
+        # 現行のメタデータでデュアルモノと判定できる場合は、左右を独立した音声として保存する
+        if ('デュアルモノ' in self.program.primary_audio_type and len(audio) == 1
+                and audio[0].get('channels') == 2):
+            audio_index = audio[0]['index']
+            arguments += ['-filter_complex', f'[0:{audio_index}]asplit=2[l][r];'
+                          '[l]pan=mono|c0=c0[main];[r]pan=mono|c0=c1[sub]',
+                          '-map', '[main]', '-map', '[sub]']
+        else:
+            for stream in audio:
+                arguments += ['-map', f'0:{stream["index"]}']
+
+        # 同じ MP4 mux と音声経路で QSV を試し、利用できない場合だけソフトウェアに切り替える
+        if Config().general.encoder == 'QSVEncC':
+            try:
+                await self.encode(arguments, duration, True)
+            except VideoClipEncodingError as error:
+                if str(error) != 'EncodeFailed':
+                    raise
+                logging.warning(f'[VideoClipEncodingTask] QSV encoding failed. Falling back. [clip_id: {self.clip.id}]')
+                await anyio.Path(self.output).unlink(missing_ok=True)
+            else:
+                return
+
+        await self.encode(arguments, duration, False)
+
+    async def encode(self, input_arguments: list[str], duration: float, hardware: bool) -> None:
+        """
+        Args:
+            input_arguments: 入力の時刻とストリームを確定した FFmpeg 引数。
+            duration: 出力予定時間 (秒)。
+            hardware: QSV で H.264 をエンコードするか。
+        Returns:
+            None
+        """
+
+        self.clip.encoder = 'QSV' if hardware else 'FFmpeg'
+        self.clip.processed_ms = 0
+        quality = {'High': 18, 'Standard': 22, 'Low': 28}[self.clip.quality]
+        filters = ['yadif=mode=send_frame:parity=auto:deint=interlaced']
+        device: list[str] = []
+        if hardware:
+            filters.append('format=nv12')
+            if os.name != 'nt':
+                # VAAPI から QSV デバイスを作成する Linux の経路は、開発機のレンダーノードで検証する
+                device = ['-init_hw_device', 'vaapi=va:/dev/dri/renderD128',
+                          '-init_hw_device', 'qsv=clip@va', '-filter_hw_device', 'clip']
+                filters.append('hwupload=extra_hw_frames=16')
+            encoder = ['-c:v', 'h264_qsv', '-global_quality', str(quality)]
+        else:
+            encoder = ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', str(quality), '-pix_fmt', 'yuv420p']
+
+        def UpdateProgress(line: bytes) -> None:
+            if line.startswith(b'out_time_us='):
+                value = line.partition(b'=')[2].strip()
+                if value.lstrip(b'-').isdigit():
+                    milliseconds = max(0, min(round(duration * 1000) - 1, int(value) // 1000))
+                    self.clip.processed_ms = max(self.clip.processed_ms, milliseconds)
+
+        # FFmpeg の -maxrate に加え、実際の出力サイズとディスク空き容量も監視する
+        try:
+            async with asyncio.TaskGroup() as task_group:
+                process_task = task_group.create_task(self.runProcess(
+                    LIBRARY_PATH['FFmpeg'],
+                    ['-nostdin', '-hide_banner', '-loglevel', 'warning', '-progress', 'pipe:1', '-nostats',
+                     '-filter_threads', '1', '-filter_complex_threads', '1', *device, *input_arguments,
+                     '-vf', ','.join(filters), *encoder, '-threads', '2', '-fps_mode', 'passthrough',
+                     '-maxrate', str(VIDEO_MAX_RATE), '-bufsize', str(VIDEO_MAX_RATE * 2),
+                     '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart',
+                     '-f', 'mp4', '-n', str(self.output)],
+                    UpdateProgress,
+                ))
+                task_group.create_task(self.monitorDisk(process_task, duration))
+        except* VideoClipEncodingError as errors:
+            raise errors.exceptions[0] from None
+        self.clip.state = 'Finalizing'
+        result = await self.probe(self.output, 'mov')
+        streams = result.get('streams', [])
+        try:
+            actual_duration = float(result['format']['duration'])
+        except (KeyError, ValueError, TypeError) as error:
+            raise VideoClipEncodingError('OutputInvalid') from error
+        # 切断点を復元できない破損入力や、区間途中で映像が終わるケースを成功扱いにしない
+        tolerance = max(0.15, min(0.5, duration / 5))
+        video = next((stream for stream in streams if stream['codec_type'] == 'video'), None)
+        if video is None or video.get('codec_name') != 'h264' or video.get('pix_fmt') != 'yuv420p':
+            raise VideoClipEncodingError('OutputInvalid')
+        audio = [stream for stream in streams if stream['codec_type'] == 'audio']
+        if not audio or abs(actual_duration - duration) > tolerance:
+            raise VideoClipEncodingError('OutputInvalid')
+        for stream in (video, *audio):
+            try:
+                start = float(stream.get('start_time', '0'))
+                end = start + float(stream.get('duration', 'nan'))
+            except (KeyError, ValueError) as error:
+                raise VideoClipEncodingError('OutputInvalid') from error
+            if not (0 <= start <= tolerance and abs(end - duration) <= tolerance):
+                raise VideoClipEncodingError('OutputInvalid')
+
+    async def monitorDisk(self, process_task: asyncio.Task[bytes], duration: float) -> None:
+        """
+        Args:
+            process_task: 現在の変換プロセスを回収するタスク。
+            duration: 出力予定時間 (秒)。
+        Returns:
+            None
+        """
+
+        maximum_bytes = self.estimateBytes(duration)
+        output = anyio.Path(self.output)
+        while not process_task.done():
+            done, _ = await asyncio.wait({process_task}, timeout=1)
+            if done:
+                return
+            usage = await asyncio.to_thread(shutil.disk_usage, self.output.parent)
+            try:
+                size = (await output.stat()).st_size
+            except FileNotFoundError:
+                size = 0
+            if usage.free < DISK_RESERVE_BYTES or size > maximum_bytes:
+                raise VideoClipEncodingError('InsufficientStorage')
+
+    @staticmethod
+    def estimateBytes(duration: float) -> int:
+        """
+        Args:
+            duration: 変換区間の長さ (秒)。
+        Returns:
+            int: ビットレート上限と mux の余裕を含めた見積もり。
+        """
+
+        return int(duration * (VIDEO_MAX_RATE + 4_000_000) / 8) + 32 * 1024**2
+
+    async def probe(self, path: Path, file_format: str) -> ClipMediaInfo:
+        """
+        Args:
+            path: 調査対象の録画または変換結果。
+            file_format: 信頼済みメタデータから決めた入力形式。
+        Returns:
+            ClipMediaInfo: ffprobe のストリームおよびコンテナ情報。
+        """
+
+        async with asyncio.timeout(30):
+            data = await self.runProcess(LIBRARY_PATH['FFprobe'], [
+                '-v', 'error', '-protocol_whitelist', 'file', '-f', file_format, '-show_programs', '-show_streams', '-show_format', '-of', 'json', str(path),
+            ])
+        return cast(ClipMediaInfo, json.loads(data))
+
+    async def runProcess(
+        self,
+        executable: str,
+        arguments: list[str],
+        on_progress: Callable[[bytes], None] | None = None,
+    ) -> bytes:
+        """
+        Args:
+            executable: KonomiTV 同梱の実行ファイル。
+            arguments: シェルを介さずに渡す引数。
+            on_progress: エンコード進捗の標準出力を受け取る処理。
+        Returns:
+            bytes: プローブの標準出力。進捗の出力は保存しない。
+        """
+
+        # 起動中のキャンセルでも生成されたプロセスを参照できるようにする
+        spawn: asyncio.Task[asyncio.subprocess.Process] = asyncio.create_task(asyncio.create_subprocess_exec(
+            executable, *arguments,
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        ))
+        process: asyncio.subprocess.Process | None = None
+        try:
+            running_process = await asyncio.shield(spawn)
+            process = running_process
+            assert running_process.stdout is not None
+            assert running_process.stderr is not None
+
+            async def ReadOutput(reader: asyncio.StreamReader, limit: int, progress: bool = False) -> bytes:
+                data = bytearray()
+                async for line in reader:
+                    if progress and on_progress is not None:
+                        on_progress(line)
+                    else:
+                        data.extend(line)
+                        if len(data) > limit:
+                            del data[:-limit]
+                return bytes(data)
+
+            async with asyncio.TaskGroup() as task_group:
+                stdout = task_group.create_task(ReadOutput(running_process.stdout, 2 * 1024**2, True))
+                stderr = task_group.create_task(ReadOutput(running_process.stderr, 16 * 1024))
+            if await running_process.wait() != 0:
+                error_log = stderr.result().decode('utf-8', errors='replace')
+                logging.warning(f'[VideoClipEncodingTask] Encoder error. [clip_id: {self.clip.id}]\n{error_log}')
+                raise VideoClipEncodingError('EncodeFailed' if on_progress is not None else 'ProbeFailed')
+            return stdout.result()
+        finally:
+            if not spawn.done():
+                process = await spawn
+            elif process is None and not spawn.cancelled() and spawn.exception() is None:
+                process = spawn.result()
+            if process is not None and process.returncode is None:
+                # パイプを排出しながら子プロセスを回収する
+                try:
+                    process.kill()
+                except ProcessLookupError:
+                    pass
+                await process.communicate()

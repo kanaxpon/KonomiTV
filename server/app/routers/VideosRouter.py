@@ -4,7 +4,7 @@ import hashlib
 import json
 import pathlib
 import re
-from datetime import datetime
+from datetime import UTC, datetime
 from email.utils import parsedate
 from typing import Annotated, Any, Literal, cast
 
@@ -25,9 +25,11 @@ from fastapi import (
 from fastapi.responses import FileResponse
 from numpy.typing import NDArray
 from starlette.datastructures import Headers
+from starlette.types import Receive, Scope, Send
 from tortoise import connections
 
 from app import logging, schemas
+from app.config import Config
 from app.constants import STATIC_DIR, THUMBNAILS_DIR
 from app.metadata.RecordedScanTask import RecordedScanTask
 from app.metadata.ThumbnailGenerator import ThumbnailGenerator
@@ -35,7 +37,14 @@ from app.metadata.TSInfoAnalyzer import TSInfoAnalyzer
 from app.models.Capture import Capture, CaptureFile, CaptureProgram
 from app.models.RecordedProgram import RecordedProgram
 from app.models.User import User
-from app.routers.UsersRouter import GetCurrentAdminUser
+from app.routers.UsersRouter import GetCurrentAdminUser, GetCurrentUser
+from app.streams.VideoClipEncodingTask import VideoClipEncodingError
+from app.streams.VideoClipJobs import (
+    DOWNLOAD_COOKIE,
+    DOWNLOAD_SECONDS,
+    VIDEO_CLIP_JOBS,
+    VideoClipJob,
+)
 from app.utils.DisconnectAwareFileResponse import DisconnectAwareFileResponse
 from app.utils.DriveIOLimiter import DriveIOLimiter
 from app.utils.JikkyoClient import JikkyoClient
@@ -225,6 +234,27 @@ async def GetRecordedProgram(video_id: Annotated[int, Path(description='録画�
         )
 
     return recorded_program
+
+
+async def GetOwnedVideoClip(
+    video_id: Annotated[int, Path()],
+    clip_id: Annotated[str, Path()],
+    current_user: Annotated[User, Depends(GetCurrentUser)],
+) -> VideoClipJob:
+    """
+    Args:
+        video_id: 録画番組 ID。
+        clip_id: 切り抜きジョブ ID。
+        current_user: 認証済みのユーザー。
+    Returns:
+        VideoClipJob: 指定した録画番組に属する所有者のジョブ。
+    """
+
+    job = VIDEO_CLIP_JOBS.jobs.get(clip_id)
+    if (job is None or job.clip.video_id != video_id or job.owner_id != current_user.id or job.removing
+            or (job.clip.expires_at is not None and datetime.now(UTC) >= job.clip.expires_at)):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, 'ClipNotFound')
+    return job
 
 
 async def GetThumbnailResponse(
@@ -792,6 +822,135 @@ async def VideoAPI(
     """
 
     return recorded_program
+
+
+@router.get('/{video_id}/clips', response_model=list[schemas.VideoClip], summary='録画番組の切り抜き一覧 API')
+async def VideoClipsAPI(
+    video_id: Annotated[int, Path()],
+    current_user: Annotated[User, Depends(GetCurrentUser)],
+):
+    """ 指定した録画番組について、ログイン中のユーザーが作成したジョブを返す。 """
+
+    now = datetime.now(UTC)
+    return [
+        job.clip for job in reversed(VIDEO_CLIP_JOBS.jobs.values())
+        if job.clip.video_id == video_id and job.owner_id == current_user.id and not job.removing
+        and (job.clip.expires_at is None or now < job.clip.expires_at)
+    ]
+
+
+@router.post('/{video_id}/clips', status_code=202, response_model=schemas.VideoClip, summary='録画番組の切り抜き作成 API')
+async def VideoClipCreateAPI(
+    current_user: Annotated[User, Depends(GetCurrentUser)],
+    recorded_program: Annotated[RecordedProgram, Depends(GetRecordedProgram)],
+    request: schemas.VideoClipCreateRequest,
+):
+    """ 録画済み番組の指定区間を MP4 として保存するジョブを作成する。 """
+
+    # 録画終了後のファイルを対象とし、プレイヤーと同じ録画全体の時間軸で範囲を検証する
+    video = recorded_program.recorded_video
+    if video.status != 'Recorded' or not (
+        request.start_position_ms < request.end_position_ms <= round(video.duration * 1000)
+    ):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, 'InvalidClipRangeOrRecordingStatus')
+
+    # 解決した実ファイルを使い、録画フォルダ外に向いたシンボリックリンクを対象から外す
+    try:
+        source = await anyio.Path(video.file_path).resolve(strict=True)
+        if not await source.is_file():
+            raise FileNotFoundError(source)
+        for folder in Config().video.recorded_folders:
+            root = await anyio.Path(folder).resolve()
+            if source.is_relative_to(root):
+                break
+        else:
+            raise FileNotFoundError(source)
+    except OSError as error:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, 'RecordingUnavailable') from error
+
+    try:
+        job = await VIDEO_CLIP_JOBS.submit(recorded_program, source, current_user.id, request)
+    except VideoClipEncodingError as error:
+        error_code = str(error)
+        status_code = status.HTTP_429_TOO_MANY_REQUESTS if error_code == 'Busy' else status.HTTP_507_INSUFFICIENT_STORAGE
+        raise HTTPException(status_code, error_code) from error
+    return job.clip
+
+
+@router.get('/{video_id}/clips/{clip_id}', response_model=schemas.VideoClip, summary='録画番組の切り抜き取得 API')
+async def VideoClipAPI(job: Annotated[VideoClipJob, Depends(GetOwnedVideoClip)]):
+    """ ログイン中のユーザーが作成したジョブの進捗を返す。 """
+
+    return job.clip
+
+
+@router.delete('/{video_id}/clips/{clip_id}', response_model=schemas.VideoClip, summary='録画番組の切り抜き削除 API')
+async def VideoClipDeleteAPI(job: Annotated[VideoClipJob, Depends(GetOwnedVideoClip)], response: Response):
+    """ 進行中のジョブを停止し、終了済みの成果物に対する削除要求を処理する。 """
+
+    if job.clip.state in ('Running', 'Finalizing', 'Cancelling'):
+        VIDEO_CLIP_JOBS.cancel(job)
+        response.status_code = status.HTTP_202_ACCEPTED
+    elif job.clip.state in ('Completed', 'Failed'):
+        if not await VIDEO_CLIP_JOBS.remove(job):
+            raise HTTPException(status.HTTP_409_CONFLICT, 'ClipDownloadInProgress')
+    return job.clip
+
+
+@router.post('/{video_id}/clips/{clip_id}/download', status_code=204, summary='録画番組の切り抜きダウンロード許可 API')
+async def VideoClipDownloadAuthorizeAPI(job: Annotated[VideoClipJob, Depends(GetOwnedVideoClip)], response: Response):
+    """ 所有者に、この成果物の添付ダウンロード用 Cookie を発行する。 """
+
+    if job.clip.state != 'Completed':
+        raise HTTPException(status.HTTP_409_CONFLICT, 'ClipNotReady')
+
+    response.headers['Cache-Control'] = 'private, no-store'
+    response.set_cookie(
+        DOWNLOAD_COOKIE,
+        job.issueDownloadToken(),
+        max_age=DOWNLOAD_SECONDS,
+        path=f'/api/videos/{job.clip.video_id}/clips/{job.clip.id}/download',
+        secure=True,
+        httponly=True,
+        samesite='strict',
+    )
+
+
+@router.get(
+    '/{video_id}/clips/{clip_id}/download',
+    response_class=DisconnectAwareFileResponse,
+    summary='録画番組の切り抜きダウンロード API',
+    responses={200: {'content': {'video/mp4': {}}}},
+)
+async def VideoClipDownloadAPI(
+    video_id: Annotated[int, Path()],
+    clip_id: Annotated[str, Path()],
+    request: Request,
+):
+    """ 有効なダウンロード許可を持つブラウザーへ MP4 を配信する。 """
+
+    job = VIDEO_CLIP_JOBS.jobs.get(clip_id)
+    token = request.cookies.get(DOWNLOAD_COOKIE, '')
+    if (job is None or job.clip.video_id != video_id or not job.acceptsDownloadToken(token)
+            or not await User.filter(id=job.owner_id).exists() or not job.acceptsDownloadToken(token)):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, 'ClipNotFound')
+
+    # ダウンロード中は Windows でも有効期限処理と削除からファイルを保護する
+    class ClipFileResponse(DisconnectAwareFileResponse):
+        async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+            assert job is not None
+            try:
+                await super().__call__(scope, receive, send)
+            finally:
+                job.readers -= 1
+
+    job.readers += 1
+    return ClipFileResponse(
+        path=job.path,
+        filename=job.clip.filename,
+        media_type='video/mp4',
+        headers={'Cache-Control': 'private, no-store'},
+    )
 
 
 @router.get(
