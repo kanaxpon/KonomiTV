@@ -891,7 +891,7 @@ async def VideoClipDeleteAPI(job: Annotated[VideoClipJob, Depends(GetOwnedVideoC
     if job.clip.state in ('Running', 'Finalizing', 'Cancelling'):
         VIDEO_CLIP_JOBS.cancel(job)
         response.status_code = status.HTTP_202_ACCEPTED
-    elif job.clip.state in ('Completed', 'Failed'):
+    else:
         if not await VIDEO_CLIP_JOBS.remove(job):
             raise HTTPException(status.HTTP_409_CONFLICT, 'ClipDownloadInProgress')
     return job.clip

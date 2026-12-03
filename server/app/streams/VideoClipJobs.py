@@ -14,7 +14,7 @@ import anyio
 from app import logging
 from app.constants import DATA_DIR, TEST_SUFFIX
 from app.models.RecordedProgram import RecordedProgram
-from app.schemas import VideoClip, VideoClipCreateRequest
+from app.schemas import VideoClip, VideoClipCreateRequest, VideoClipState
 from app.streams.VideoClipEncodingTask import (
     DISK_RESERVE_BYTES,
     VideoClipEncodingError,
@@ -216,6 +216,7 @@ class VideoClipJobs:
 
         job.started = True
         temporary = job.path.with_suffix('.part')
+        terminal_state: VideoClipState = 'Failed'
         try:
             if job.clip.state == 'Cancelling':
                 raise asyncio.CancelledError
@@ -226,29 +227,29 @@ class VideoClipJobs:
                 await task.run()
             # 非同期ファイル移動とキャンセルが重なった場合も、finally で未公開の成果物を回収する
             await temporary.replace(job.path)
-            job.clip.state = 'Completed'
+            terminal_state = 'Completed'
             job.clip.processed_ms = job.clip.end_position_ms - job.clip.start_position_ms
         except asyncio.CancelledError:
-            job.clip.state = 'Cancelled'
+            terminal_state = 'Cancelled'
         except VideoClipEncodingError as error:
-            job.clip.state = 'Failed'
             job.clip.error_code = str(error)
         except TimeoutError:
-            job.clip.state = 'Failed'
             job.clip.error_code = 'TimedOut'
         except Exception as error:
-            job.clip.state = 'Failed'
             job.clip.error_code = 'EncodeFailed'
             logging.error(f'[VideoClipJobs] Clip encoding failed. [clip_id: {job.clip.id}]', exc_info=error)
         finally:
+            # 端末に終了状態を返す前に作業ファイルを回収し、次のジョブを開始できる状態にする
+            job.started = False
             try:
-                if job.clip.state != 'Completed':
+                if terminal_state != 'Completed':
                     await temporary.unlink(missing_ok=True)
                     await job.path.unlink(missing_ok=True)
             except OSError as error:
                 logging.warning(f'[VideoClipJobs] Could not remove partial output. [clip_id: {job.clip.id}]', exc_info=error)
             finally:
                 job.clip.expires_at = datetime.now(UTC) + RETENTION
+                job.clip.state = terminal_state
                 self.active = False
 
     async def purge(self) -> None:
@@ -268,11 +269,18 @@ class VideoClipJobs:
         # ジョブに紐づかない専用ファイルは再起動前に作成されたもの。現在の処理と同じ ID は保持する
         async for path in anyio.Path(CLIP_DIR).iterdir():
             match = re.fullmatch(r'([0-9a-f]{32})\.(?:clip|part)', path.name)
-            if match is not None and match[1] not in self.jobs:
-                try:
-                    await path.unlink(missing_ok=True)
-                except OSError as error:
-                    logging.warning('[VideoClipJobs] Could not remove stale output.', exc_info=error)
+            if match is None:
+                continue
+            job = self.jobs.get(match[1])
+            if job is not None:
+                if job.clip.state not in ('Cancelled', 'Failed'):
+                    continue
+                if path.suffix == '.clip' and job.removing:
+                    continue
+            try:
+                await path.unlink(missing_ok=True)
+            except OSError as error:
+                logging.warning('[VideoClipJobs] Could not remove stale output.', exc_info=error)
 
     async def cleanupLoop(self) -> None:
         """

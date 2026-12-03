@@ -16,11 +16,12 @@ from app.streams import VideoClipJobs
 from app.streams.VideoClipEncodingTask import VideoClipEncodingTask
 
 
-@pytest.mark.parametrize('container_format', ['MPEG-TS', 'MPEG-4'])
+@pytest.mark.parametrize(('container_format', 'dual_mono'), [('MPEG-TS', False), ('MPEG-4', False), ('MPEG-TS', True)])
 async def test_clip_preserves_requested_frames_and_audio(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     container_format: Literal['MPEG-TS', 'MPEG-4'],
+    dual_mono: bool,
 ) -> None:
     """ キーフレーム間の範囲を切り出し、指定した映像と音声トラックが得られることを確認する。 """
 
@@ -31,7 +32,12 @@ async def test_clip_preserves_requested_frames_and_audio(
                 pytest.skip(f'{binary} is not available')
             monkeypatch.setitem(LIBRARY_PATH, binary, fallback)
 
-    # 映像は12秒ずつの赤・緑・青、音声は2トラック。先頭キーフレーム間の緑だけを保存する
+    # 映像は12秒ずつの赤・緑・青。2トラックと、左右で異なるデュアルモノ素材を用意する
+    filters = '[0:v][1:v][2:v]concat=n=3:v=1:a=0[v]'
+    audio_mapping = ['-map', '3:a', '-map', '4:a']
+    if dual_mono:
+        filters += ';[3:a][4:a]join=inputs=2:channel_layout=stereo[a]'
+        audio_mapping = ['-map', '[a]']
     source = tmp_path / ('source.ts' if container_format == 'MPEG-TS' else 'source.mp4')
     await asyncio.to_thread(
         subprocess.run,
@@ -42,13 +48,15 @@ async def test_clip_preserves_requested_frames_and_audio(
             '-f', 'lavfi', '-i', 'color=blue:s=64x64:r=25:d=12',
             '-f', 'lavfi', '-i', 'sine=440:sample_rate=48000:d=36',
             '-f', 'lavfi', '-i', 'sine=880:sample_rate=48000:d=36',
-            '-filter_complex', '[0:v][1:v][2:v]concat=n=3:v=1:a=0[v]', '-map', '[v]',
-            '-map', '3:a', '-map', '4:a', '-c:v', 'libx264', '-threads', '1', '-g', '150',
+            '-filter_complex', filters, '-map', '[v]', *audio_mapping,
+            '-c:v', 'libx264', '-threads', '1', '-g', '150',
             '-sc_threshold', '0', '-c:a', 'aac', str(source),
         ],
         check=True,
     )
     program = Mock(spec=RecordedProgram, channel=None, primary_audio_type='2/0モード (ステレオ)')
+    if dual_mono:
+        program.primary_audio_type = '1/0+1/0モード(デュアルモノ)'
     program.recorded_video.container_format = container_format
     target = tmp_path / 'result.part'
     clip = VideoClip(
@@ -68,6 +76,17 @@ async def test_clip_preserves_requested_frames_and_audio(
          '-vf', 'crop=2:2:30:30', '-pix_fmt', 'rgb24', '-f', 'rawvideo', '-'],
     )
     assert len(frames) == 38 * 12
+    if dual_mono:
+        # 左右の入力が個別のモノラル音声となり、内容も異なることを確認する
+        audio = []
+        for index in range(2):
+            audio.append(await asyncio.to_thread(
+                subprocess.check_output,
+                [LIBRARY_PATH['FFmpeg'], '-v', 'error', '-i', str(target), '-map', f'0:a:{index}',
+                 '-t', '0.2', '-c:a', 'pcm_s16le', '-f', 's16le', '-'],
+            ))
+        assert len(audio[0]) == len(audio[1]) == 19200
+        assert audio[0] != audio[1]
     assert all(frames[offset + 1] > 100 and frames[offset] < 12 and frames[offset + 2] < 12
                for offset in range(0, len(frames), 3))
 

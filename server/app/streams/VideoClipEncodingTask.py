@@ -113,8 +113,10 @@ class VideoClipEncodingTask:
                       '-map', f'0:{video["index"]}']
 
         # 現行のメタデータでデュアルモノと判定できる場合は、左右を独立した音声として保存する
+        audio_track_count = len(audio)
         if ('デュアルモノ' in self.program.primary_audio_type and len(audio) == 1
                 and audio[0].get('channels') == 2):
+            audio_track_count = 2
             audio_index = audio[0]['index']
             arguments += ['-filter_complex', f'[0:{audio_index}]asplit=2[l][r];'
                           '[l]pan=mono|c0=c0[main];[r]pan=mono|c0=c1[sub]',
@@ -126,7 +128,7 @@ class VideoClipEncodingTask:
         # 同じ MP4 mux と音声経路で QSV を試し、利用できない場合だけソフトウェアに切り替える
         if Config().general.encoder == 'QSVEncC':
             try:
-                await self.encode(arguments, duration, True)
+                await self.encode(arguments, duration, audio_track_count, hardware=True)
             except VideoClipEncodingError as error:
                 if str(error) != 'EncodeFailed':
                     raise
@@ -135,13 +137,14 @@ class VideoClipEncodingTask:
             else:
                 return
 
-        await self.encode(arguments, duration, False)
+        await self.encode(arguments, duration, audio_track_count, hardware=False)
 
-    async def encode(self, input_arguments: list[str], duration: float, hardware: bool) -> None:
+    async def encode(self, input_arguments: list[str], duration: float, audio_track_count: int, *, hardware: bool) -> None:
         """
         Args:
             input_arguments: 入力の時刻とストリームを確定した FFmpeg 引数。
             duration: 出力予定時間 (秒)。
+            audio_track_count: 保存する音声トラックの数。
             hardware: QSV で H.264 をエンコードするか。
         Returns:
             None
@@ -199,7 +202,9 @@ class VideoClipEncodingTask:
         if video is None or video.get('codec_name') != 'h264' or video.get('pix_fmt') != 'yuv420p':
             raise VideoClipEncodingError('OutputInvalid')
         audio = [stream for stream in streams if stream['codec_type'] == 'audio']
-        if not audio or abs(actual_duration - duration) > tolerance:
+        if len(audio) != audio_track_count or abs(actual_duration - duration) > tolerance:
+            raise VideoClipEncodingError('OutputInvalid')
+        if any(stream.get('codec_name') != 'aac' for stream in audio):
             raise VideoClipEncodingError('OutputInvalid')
         for stream in (video, *audio):
             try:
