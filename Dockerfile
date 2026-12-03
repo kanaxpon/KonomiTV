@@ -21,7 +21,8 @@ WORKDIR /
 # RUN aria2c -x10 https://github.com/tsukumijima/KonomiTV/releases/download/v0.14.1/thirdparty-linux.tar.xz
 # RUN tar xvf thirdparty-linux.tar.xz
 ## 開発版 (0.xx.x-dev) 用
-RUN aria2c -x10 https://nightly.link/tsukumijima/KonomiTV/actions/runs/42300249881/thirdparty-linux.tar.xz.zip
+ARG THIRDPARTY_URL=https://nightly.link/tsukumijima/KonomiTV/actions/runs/42300249881/thirdparty-linux.tar.xz.zip
+RUN aria2c -x10 -o thirdparty-linux.tar.xz.zip "${THIRDPARTY_URL}"
 RUN unzip thirdparty-linux.tar.xz.zip && tar xvf thirdparty-linux.tar.xz
 
 # --------------------------------------------------------------------------------------------------------------

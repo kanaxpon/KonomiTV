@@ -28,6 +28,9 @@ class MediaSessionManager implements PlayerManager {
     // 破棄済みかどうか
     private destroyed = false;
 
+    // 登録時と解除時で共有する位置更新ハンドラー。init() と destroy() を繰り返しても同じ参照を使う
+    private readonly update_position_state_handler: () => void;
+
     /**
      * コンストラクタ
      * @param player DPlayer のインスタンス
@@ -36,6 +39,7 @@ class MediaSessionManager implements PlayerManager {
     constructor(player: DPlayer, playback_mode: 'Live' | 'Video') {
         this.player = player;
         this.playback_mode = playback_mode;
+        this.update_position_state_handler = this.updateMediaSessionPositionState.bind(this);
     }
 
 
@@ -87,9 +91,9 @@ class MediaSessionManager implements PlayerManager {
 
         // 再生速度や再生位置が変更された際に MediaSession の情報を更新する
         // ライブ視聴時は再生位置自体が無限なので何も起こらない
-        this.player.on('ratechange', this.updateMediaSessionPositionState.bind(this));
-        this.player.on('seeking', this.updateMediaSessionPositionState.bind(this));
-        this.player.on('seeked', this.updateMediaSessionPositionState.bind(this));
+        this.player.on('ratechange', this.update_position_state_handler);
+        this.player.on('seeking', this.update_position_state_handler);
+        this.player.on('seeked', this.update_position_state_handler);
 
         // メディア通知上のボタンが押されたときのイベント
         // 再生
@@ -207,9 +211,9 @@ class MediaSessionManager implements PlayerManager {
         }
 
         // DPlayer からイベントを削除
-        this.player.off('ratechange', this.updateMediaSessionPositionState.bind(this));
-        this.player.off('seeking', this.updateMediaSessionPositionState.bind(this));
-        this.player.off('seeked', this.updateMediaSessionPositionState.bind(this));
+        this.player.off('ratechange', this.update_position_state_handler);
+        this.player.off('seeking', this.update_position_state_handler);
+        this.player.off('seeked', this.update_position_state_handler);
 
         // MediaSession API を使い、メディア通知の表示をリセット
         navigator.mediaSession.metadata = null;

@@ -130,6 +130,9 @@ class PlayerController {
     // 一時ミュートで発火した volumechange を、ユーザー操作として保存しないために使う
     private is_live_startup_temporary_muted = false;
 
+    // 画質変更と破棄のたびに進め、再生準備中の非同期処理が現在の映像に属するかを判定する
+    private playback_generation = 0;
+
 
     /**
      * コンストラクタ
@@ -1110,12 +1113,20 @@ class PlayerController {
             const current_playback_rate = this.player.video.playbackRate ?? null;
             const current_time = this.player.video.currentTime ?? null;
 
-            // PlayerController 自身を破棄
-            await this.destroy();
+            // PlayerController 自身を破棄し、再起動のための破棄要求の世代を保持する。
+            // 待機中に視聴画面を閉じたり別の局へ移った場合は、新しい破棄要求で無効化される。
+            const destroy_promise = this.destroy();
+            const restart_generation = this.playback_generation;
+            await destroy_promise;
 
             // ライブ視聴時のみ即座に再起動すると諸々問題があるので、少し待つ
             if (this.playback_mode === 'Live') {
                 await Utils.sleep(0.5);
+            }
+
+            if (this.playback_generation !== restart_generation) {
+                is_player_restarting = false;
+                return;
             }
 
             // PlayerController 自身を再初期化
@@ -1266,45 +1277,55 @@ class PlayerController {
     private async recoverPlayback(): Promise<void> {
         assert(this.player !== null);
         const player_store = usePlayerStore();
+        // 復旧を開始した映像と世代を保持し、待機中に画質変更や破棄があれば終了する
+        const player = this.player;
+        const video = player.video;
+        const playback_generation = this.playback_generation;
+        const is_current_playback = () => this.destroyed === false && this.destroying === false &&
+            this.player === player && player.video === video && this.playback_generation === playback_generation;
 
         // 1 秒待つ
         await Utils.sleep(1);
+        if (is_current_playback() === false) return;
 
         // この時点で映像が停止していて、かつ readyState が HAVE_FUTURE_DATA な場合、復旧を試みる
         // Safari ではタイミングによっては this.player.video が null になる場合があるらしいので ? を付ける
-        if (player_store.is_video_buffering === true && this.player?.video?.readyState < 3) {
+        if (player_store.is_video_buffering === true && video.readyState < 3) {
             console.warn('\u001b[31m[PlayerController] Video still buffering. (HTMLVideoElement.readyState < HAVE_FUTURE_DATA) Trying to recover.');
 
             // 一旦停止して、0.25 秒間を置く
-            this.player.video.pause();
+            video.pause();
             await Utils.sleep(0.25);
+            if (is_current_playback() === false) return;
 
             // 再度再生を試みる
             try {
-                await this.player.video.play();
+                await video.play();
             } catch (error) {
-                assert(this.player !== null);
+                if (is_current_playback() === false) return;
                 console.warn('\u001b[31m[PlayerController] HTMLVideoElement.play() rejected. paused.');
-                this.player.pause();
+                player.pause();
                 return;  // 再生開始がリジェクトされた場合はここで終了
             }
 
             // さらに 0.5 秒待った時点で映像が停止している場合、復旧を試みる
             await Utils.sleep(0.5);
-            if (player_store.is_video_buffering === true && this.player?.video?.readyState < 3) {
+            if (is_current_playback() === false) return;
+            if (player_store.is_video_buffering === true && video.readyState < 3) {
                 console.warn('\u001b[31m[PlayerController] Video still buffering. (HTMLVideoElement.readyState < HAVE_FUTURE_DATA) Trying to recover.');
 
                 // 一旦停止して、0.25 秒間を置く
-                this.player.video.pause();
+                video.pause();
                 await Utils.sleep(0.25);
+                if (is_current_playback() === false) return;
 
                 // 再度再生を試みる
                 try {
-                    await this.player.video.play();
+                    await video.play();
                 } catch (error) {
-                    assert(this.player !== null);
+                    if (is_current_playback() === false) return;
                     console.warn('\u001b[31m[PlayerController] (retry) HTMLVideoElement.play() rejected. paused.');
-                    this.player.pause();
+                    player.pause();
                 }
             }
         }
@@ -1399,6 +1420,13 @@ class PlayerController {
         const on_init_or_quality_change = async () => {
             assert(this.player !== null);
 
+            // 各画質の映像と世代を保持し、古い待機処理が新しい画質の状態を変更する前に終了する
+            const player = this.player;
+            const video = player.video;
+            const playback_generation = ++this.playback_generation;
+            const is_current_playback = () => this.destroyed === false && this.destroying === false &&
+                this.player === player && player.video === video && this.playback_generation === playback_generation;
+
             // ローディング中の背景写真をランダムに変更
             player_store.background_url = PlayerUtils.generatePlayerBackgroundURL();
 
@@ -1406,7 +1434,10 @@ class PlayerController {
             // 初回実行時はそもそもまだ PlayerManager が一つも初期化されていないので、何も起こらない
             for (const player_manager of this.player_managers) {
                 if (player_manager.restart_required_when_quality_switched === true) {
-                    player_manager.destroy().then(() => player_manager.init());  // 非同期で実行
+                    player_manager.destroy().then(() => {
+                        if (is_current_playback() === false) return;
+                        return player_manager.init();
+                    });  // 非同期で実行
                 }
             }
 
@@ -1422,14 +1453,14 @@ class PlayerController {
                     let on_canplay_called = false;
                     const mpeg2toh264_player = this.player.plugins.mpeg2toh264;
                     const startup_timeout_id = window.setTimeout(() => {
-                        if (this.destroyed === true || this.player?.plugins.mpeg2toh264 !== mpeg2toh264_player ||
+                        if (is_current_playback() === false || this.player?.plugins.mpeg2toh264 !== mpeg2toh264_player ||
                             on_canplay_called === true) return;
                         player_store.event_emitter.emit('PlayerRestartRequired', {
                             message: '再生開始までに時間が掛かっています。プレイヤーを再起動しています…',
                         });
                     }, 15 * 1000);  // 15 秒でタイムアウト
                     const on_canplay = () => {
-                        if (this.player === null || on_canplay_called === true) return;
+                        if (is_current_playback() === false || this.player === null || on_canplay_called === true) return;
                         on_canplay_called = true;
                         window.clearTimeout(startup_timeout_id);
                         this.player.video.oncanplay = null;
@@ -1444,6 +1475,7 @@ class PlayerController {
                     // 変換処理が失敗した場合は DPlayer のエラー表示を残し、プレイヤーを停止状態にする
                     mpeg2toh264_player.addEventListener('error', () => {
                         window.clearTimeout(startup_timeout_id);
+                        if (is_current_playback() === false) return;
                         this.player?.pause();
                     }, {once: true});
                     this.player.play();
@@ -1466,11 +1498,14 @@ class PlayerController {
                     // すぐ再起動すると問題があるケースがあるので、少し待機する
                     await Utils.sleep(1);
 
+                    if (is_current_playback() === false) return;
+
                     // もしこの時点でオフラインの場合、ネットワーク接続の変更による接続切断の可能性が高いので、オンラインになるまで待機する
                     if (navigator.onLine === false) {
                         this.player.notice('現在ネットワーク接続がありません。オンラインになるまで待機しています…', undefined, undefined, '#FF6F6A');
                         console.warn('\u001b[31m[PlayerController] mpegts.js error event: Network error. Waiting for online...');
                         await Utils.waitUntilOnline();
+                        if (is_current_playback() === false) return;
                     }
 
                     // PlayerController の再起動を要求する
@@ -1492,6 +1527,8 @@ class PlayerController {
 
                     // すぐ再起動すると問題があるケースがあるので、少し待機する
                     await Utils.sleep(1);
+
+                    if (is_current_playback() === false) return;
 
                     if (this.player.video.error) {
                         console.error('\u001b[31m[PlayerController] HTMLVideoElement error event:', this.player.video.error);
@@ -1526,21 +1563,25 @@ class PlayerController {
                     const maxAttempts = 5;  // 試行回数
                     const attemptInterval = 0.05;  // 試行間隔 (秒)
                     const attemptPlay = async (): Promise<void> => {
+                        if (is_current_playback() === false) return;
                         if (attempts >= maxAttempts) {
                             console.warn(`\u001b[31m[PlayerController] Failed to start playback after ${maxAttempts} attempts.`);
                             return;
                         }
                         try {
                             await this.player?.video.play();
+                            if (is_current_playback() === false) return;
                             console.log('\u001b[31m[PlayerController] Playback started successfully.');
                         } catch (error) {
                             console.warn(`\u001b[31m[PlayerController] Attempt ${attempts + 1} to start playback failed:`, error);
                             attempts++;
                             await Utils.sleep(attemptInterval);
+                            if (is_current_playback() === false) return;
                             await attemptPlay();
                         }
                     };
                     await attemptPlay();
+                    if (is_current_playback() === false) return;
                 }
 
                 // 再生準備ができた段階で再生バッファを調整し、再生準備ができた段階でローディング中の背景写真を非表示にするイベントハンドラーを登録
@@ -1548,7 +1589,7 @@ class PlayerController {
                 const on_canplay = async () => {
 
                     // 重複実行を回避する
-                    if (this.player === null) return;
+                    if (is_current_playback() === false || this.player === null) return;
                     if (on_canplay_called === true) return;
                     this.player.video.oncanplay = null;
                     this.player.video.oncanplaythrough = null;
@@ -1567,6 +1608,9 @@ class PlayerController {
                     let current_playback_buffer_sec = this.getPlaybackBufferSeconds();
                     while (current_playback_buffer_sec < live_playback_buffer_seconds) {
                         await Utils.sleep(0.1);
+                        if (is_current_playback() === false) return;
+                        // quality_end 以外で再生速度が復元された場合も、バッファ待機中は停止状態を維持する
+                        if (video.playbackRate !== 0) video.playbackRate = 0;
                         current_playback_buffer_sec = this.getPlaybackBufferSeconds();
                     }
 
@@ -1605,6 +1649,7 @@ class PlayerController {
                         const volume_step = current_volume / 10;
                         for (let i = 0; i < 10; i++) {  // 10 回に分けて音量を上げる
                             await Utils.sleep(0.5 / 10);
+                            if (is_current_playback() === false) return;
                             // 音量が current_volume を超えないようにする
                             // 浮動小数点絡みの問題 (丸め誤差) が出るため小数第3位で切り捨てる
                             this.player.video.volume = Math.min(Utils.mathFloor(this.player.video.volume + volume_step, 3), current_volume);
@@ -1626,6 +1671,7 @@ class PlayerController {
                     // 一応ブラウザネイティブの canplay(through) を優先したいので、0.25 秒待ってから再生開始を試みる
                     // 既に再生開始処理を実行済みの場合は実行しない
                     await Utils.sleep(0.25);
+                    if (is_current_playback() === false) return;
                     if (on_canplay_called === false) {
                         console.warn('\u001b[31m[PlayerController] mpegts.js media info fired, but canplay(through) event not fired. Trying to manually start playback.');
                         on_canplay();
@@ -1637,19 +1683,21 @@ class PlayerController {
                 // ほとんどのケースでは 先に上記 mpegts.js の MEDIA_INFO イベントが発火するため、この処理は実行されない
                 (async () => {
                     let have_future_data_count = 0;
-                    while (this.player !== null && this.player.video.readyState < 4) {
+                    while (is_current_playback() === true && video.readyState < 4) {
                         // プレイヤーが充分と判断する基準はまちまちでブラウザによっては HAVE_FUTURE_DATA のままタイムアウトするので
                         // HAVE_FUTURE_DATA がおおむね 5 秒つづけば HAVE_ENOUGH_DATA 扱いする
-                        if (this.player.video.readyState < 3) {
+                        if (video.readyState < 3) {
                             have_future_data_count = 0;
                         } else if (++have_future_data_count > 100) {
                             break;
                         }
                         await Utils.sleep(0.05);
+                        if (is_current_playback() === false) return;
                     }
                     // ループを終えた時点で readyState === HAVE_ENOUGH_DATA になっているので、再生開始を試みる
                     // 既に再生開始処理を実行済みの場合は実行しない
                     await Utils.sleep(0.1);
+                    if (is_current_playback() === false) return;
                     if (on_canplay_called === false) {
                         console.warn('\u001b[31m[PlayerController] canplay(through) event not fired. Trying to manually start playback.');
                         on_canplay();
@@ -1659,7 +1707,7 @@ class PlayerController {
                 // もしライブストリームのステータスが ONAir にも関わらず 15 秒以上バッファリング中で canplaythrough が発火しない場合、
                 // ロードに失敗したとみなし PlayerController の再起動を要求する
                 await Utils.sleep(15);
-                if (this.destroyed === true || this.player === null) return;
+                if (is_current_playback() === false) return;
                 if (player_store.live_stream_status === 'ONAir' && player_store.is_video_buffering === true && on_canplay_called === false) {
                     player_store.event_emitter.emit('PlayerRestartRequired', {
                         message: '再生開始までに時間が掛かっています。プレイヤーを再起動しています…',
@@ -1788,7 +1836,26 @@ class PlayerController {
         on_init_or_quality_change();
 
         // 画質切り替え開始時のイベント
-        this.player.on('quality_start', on_init_or_quality_change);
+        this.player.on('quality_start', () => {
+            // iOS / iPadOS は video 要素の差し替え後に音声だけ再生される場合があるため、
+            // ライブ視聴では選択画質を引き継いで既存の再起動処理からプレイヤーを作り直す。
+            const is_ios = /iPhone|iPad|iPod/i.test(navigator.userAgent) ||
+                (Utils.isMacOS() === true && Utils.isMobileDevice() === true);
+            if (this.playback_mode === 'Live' && is_ios === true) {
+                const player = this.player;
+                // quality_start の発火後に DPlayer が qualityIndex を更新するため、更新完了を待つ。
+                queueMicrotask(() => {
+                    if (player === null || this.player !== player || this.destroying === true || this.destroyed === true) return;
+                    player_store.event_emitter.emit('PlayerRestartRequired', {
+                        message: '画質を切り替えています…',
+                        should_resume_quality: true,
+                        is_error_message: false,
+                    });
+                });
+                return;
+            }
+            on_init_or_quality_change();
+        });
 
         // 動画の統計情報の表示/非表示を切り替える隠しコマンドのイベントハンドラーを登録
         // iOS / iPadOS Safari では DPlayer 側の contextmenu が長押ししても発火しないため、代替の表示手段として用意
@@ -2397,6 +2464,9 @@ class PlayerController {
     public async destroy(): Promise<void> {
         const settings_store = useSettingsStore();
         const player_store = usePlayerStore();
+
+        // 破棄中・破棄済みでも、外側からの破棄要求で待機中の再起動を無効にする。
+        this.playback_generation++;
 
         // すでに破棄されているのに再度実行してはならない
         if (this.destroyed === true) {

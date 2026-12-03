@@ -494,6 +494,15 @@ class LiveStream:
                 ## ONAir (client_count == 0) のストリームが存在する場合、近いタイミングで Idling に遷移する可能性があるため
                 for _ in range(15):
 
+                    onair_live_streams = self.getONAirLiveStreams()
+                    # 同じ局の受信を共有できる場合は、別のアイドル配信を止めずに新画質を開始する
+                    if any(
+                        live_stream.display_channel_id == self.display_channel_id and
+                        live_stream.getStatus().client_count > 0
+                        for live_stream in onair_live_streams
+                    ):
+                        break
+
                     # 現在 Idling 状態のライブストリームがあれば
                     idling_live_streams = self.getIdlingLiveStreams()
                     if len(idling_live_streams) > 0:
@@ -502,7 +511,7 @@ class LiveStream:
                         break
 
                     # 現在 ONAir 状態のライブストリームがなく、リトライしたところで Idling なライブストリームが取得できる見込みがない
-                    if len(self.getONAirLiveStreams()) == 0:
+                    if len(onair_live_streams) == 0:
                         break
 
                     await asyncio.sleep(0.1)

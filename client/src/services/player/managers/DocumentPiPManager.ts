@@ -58,6 +58,24 @@ class DocumentPiPManager implements PlayerManager {
     // PinP の開始待ち中に PlayerManager が破棄されたことを判定するフラグ
     private is_destroying = false;
 
+    // ホーム画面アプリなど、標準PiPが使えない映像要素では開始操作の前に案内する。
+    private readonly guardUnsupportedPiP = (event: Event): void => {
+        if ('documentPictureInPicture' in window || document.pictureInPictureElement) return;
+        const video = this.player.video as HTMLVideoElement & {
+            webkitSupportsPresentationMode?: (mode: string) => boolean;
+        };
+        if (video.readyState < HTMLMediaElement.HAVE_METADATA ||
+            video.webkitSupportsPresentationMode?.('picture-in-picture') !== false) return;
+
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        const standalone = matchMedia('(display-mode: standalone)').matches ||
+            (navigator as Navigator & { standalone?: boolean }).standalone === true;
+        this.player.notice(standalone
+            ? 'このホーム画面アプリでは PiP を利用できません。同じページを Safari で開いてお試しください。'
+            : '現在の映像では PiP を利用できません。映像の再生開始後にもう一度お試しください。', 10000);
+    };
+
 
     /**
      * コンストラクタ
@@ -79,6 +97,7 @@ class DocumentPiPManager implements PlayerManager {
     public async init(): Promise<void> {
         this.is_destroying = false;
         const player_store = usePlayerStore();
+        this.player.template.pipButton.addEventListener('click', this.guardUnsupportedPiP, true);
 
         // Document Picture-in-Picture API がサポートされていない場合は何もしない
         if (('documentPictureInPicture' in window) === false) {
@@ -389,6 +408,7 @@ class DocumentPiPManager implements PlayerManager {
     public async destroy(): Promise<void> {
 
         this.is_destroying = true;
+        this.player.template.pipButton.removeEventListener('click', this.guardUnsupportedPiP, true);
 
         // Document Picture-in-Picture API がサポートされていない場合は何もしない
         if (('documentPictureInPicture' in window) === false) {

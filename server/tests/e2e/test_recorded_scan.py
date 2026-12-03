@@ -163,6 +163,45 @@ async def test_manual_batch_scan__can_run_again_after_startup_scan(client: httpx
 # -------------------------------------------------------------------------------------
 
 
+async def test_completed_short_recording__appears_in_recorded_programs(client: httpx.AsyncClient, recorded_folder: Path) -> None:
+    """
+    数秒で録画を停止しても、解析できる完了済みファイルを一括スキャンで録画一覧へ登録する
+
+    Args:
+        client (httpx.AsyncClient): テスト用のサーバーにつないだクライアント
+        recorded_folder (Path): テスト用の録画フォルダ
+    """
+
+    await WaitForStartupScan(client)
+    recorded_path = PlaceRecording('terrestrial-bdav-partial-ts.m2ts', recorded_folder)
+    response = await client.post('/api/maintenance/batch-scan/run')
+    assert response.status_code == 204, response.text
+    recorded_program = await GetRecordedProgramByPath(client, recorded_path)
+    assert recorded_program is not None
+    assert recorded_program['title'] == 'かぼすタイム'
+    assert recorded_program['recorded_video']['status'] == 'Recorded'
+    assert 0 < recorded_program['recorded_video']['duration'] < 60
+    recorded_path.unlink()
+    await WaitUntil(lambda: IsRecordedProgramGone(client, recorded_path))
+
+
+async def test_recent_short_recording__waits_before_registration(client: httpx.AsyncClient, recorded_folder: Path) -> None:
+    """
+    更新直後の短い録画は、完了したと判断できるまでは録画一覧へ登録しない
+
+    Args:
+        client (httpx.AsyncClient): テスト用のサーバーにつないだクライアント
+        recorded_folder (Path): テスト用の録画フォルダ
+    """
+
+    await WaitForStartupScan(client)
+    recorded_path = PlaceRecording('terrestrial-bdav-partial-ts.m2ts', recorded_folder / 'recent-short', datetime.now(JST))
+    response = await client.post('/api/maintenance/batch-scan/run')
+    assert response.status_code == 204, response.text
+    assert await GetRecordedProgramByPath(client, recorded_path) is None
+    recorded_path.unlink()
+
+
 async def test_manual_batch_scan__recording_is_registered_analyzed_and_hidden_when_missing(client: httpx.AsyncClient, recorded_folder: Path) -> None:
     """
     録画フォルダに置いた録画が監視で見つかって録画番組として登録され、サムネイルが作られ、

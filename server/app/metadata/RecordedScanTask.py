@@ -961,9 +961,10 @@ class RecordedScanTask:
                     self._recording_files.pop(file_path, None)  # もし録画中扱いであればここで削除
                     return
 
-                # 60秒未満のファイルは録画失敗または切り抜きとみなしてスキップ
-                # 録画中だがまだ60秒に満たない場合、今後のファイル変更イベント発火時に60秒を超えていれば録画中ファイルとして処理される
-                if recorded_program.recorded_video.duration < self.MINIMUM_RECORDING_SECONDS:
+                # 録画中はメタデータが安定するまで従来どおり待つが、完了済みの部分録画は長さだけで除外しない
+                ## 映像・音声を解析できた短い録画も、途中で停止した予約録画などとして一覧へ登録する
+                is_recording_file = is_recording or (now - file_modified_at).total_seconds() < self.RECORDING_COMPLETE_SECONDS
+                if is_recording_file and recorded_program.recorded_video.duration < self.MINIMUM_RECORDING_SECONDS:
                     logging.debug(f'{file_path}: This file is too short. (duration {recorded_program.recorded_video.duration:.1f}s < {self.MINIMUM_RECORDING_SECONDS}s) Skipped.')
                     return
 
@@ -988,7 +989,7 @@ class RecordedScanTask:
                 # 録画中のファイルとして処理
                 ## 他ドライブからファイルコピー中のファイルも、実際の録画処理より高速に書き込まれるだけで随時書き込まれることに変わりはないので、
                 ## 録画中として判断されることがある（その場合、ファイルコピーが完了した段階で「録画完了」扱いとなる）
-                if is_recording or (now - file_modified_at).total_seconds() < self.RECORDING_COMPLETE_SECONDS:
+                if is_recording_file:
                     # status を Recording に設定
                     recorded_program.recorded_video.status = 'Recording'
                     # 状態を更新

@@ -4,8 +4,10 @@ import asyncio
 from collections.abc import AsyncGenerator
 
 import httpx2 as httpx
+import pytest
 import pytest_asyncio
 
+from app.config import Config
 from app.models.Channel import Channel
 from app.streams.LiveStream import LiveStream, LiveStreamClient
 from tests.conftest import FAKE_MIRAKURUN, FIXTURES_DIR
@@ -150,3 +152,64 @@ async def test_live_stream__notifies_all_clients_when_stream_goes_offline(live_s
     finally:
         for live_stream_client in live_stream_clients:
             live_stream.disconnect(live_stream_client)
+
+
+@pytest.mark.parametrize('backend', ['Mirakurun', 'EDCB'])
+async def test_live_stream__shares_same_channel_without_waiting_for_viewers(
+    live_stream: LiveStream,
+    backend: str,
+) -> None:
+    """同じ局を2人が視聴中に別画質を開始しても、旧画質を止めずに Mirakurun の受信を共有する。"""
+
+    general = Config().general
+    original_backend = general.backend
+    original_receive_setting = general.always_receive_tv_from_mirakurun
+    general.backend = 'EDCB' if backend == 'EDCB' else 'Mirakurun'
+    general.always_receive_tv_from_mirakurun = backend == 'EDCB'
+    new_stream = LiveStream(live_stream.display_channel_id, '480p')
+    old_clients: list[LiveStreamClient] = []
+    reading_tasks: list[asyncio.Task[None]] = []
+    new_client: LiveStreamClient | None = None
+
+    async def KeepReading(client: LiveStreamClient) -> None:
+        while (await client.readStreamData()) is not None:
+            pass
+
+    try:
+        for _ in range(2):
+            old_client = await live_stream.connect('mpegts')
+            old_clients.append(old_client)
+            assert await asyncio.wait_for(old_client.readStreamData(), timeout=30) is not None
+            reading_tasks.append(asyncio.create_task(KeepReading(old_client)))
+        for _ in range(100):
+            if live_stream.getStatus().status == 'ONAir':
+                break
+            await asyncio.sleep(0.1)
+        assert live_stream.getStatus().status == 'ONAir'
+
+        # connect() の待ち時間だけを測り、エンコーダー起動時間とは区別する
+        started_at = asyncio.get_running_loop().time()
+        new_client = await new_stream.connect('mpegts')
+        connect_seconds = asyncio.get_running_loop().time() - started_at
+        assert await asyncio.wait_for(new_client.readStreamData(), timeout=30) is not None
+        assert connect_seconds < 0.75
+        assert live_stream.getStatus().status == 'ONAir'
+        assert live_stream.getStatus().client_count == 2
+        assert all(task.done() is False for task in reading_tasks)
+    finally:
+        for task in reading_tasks:
+            task.cancel()
+        await asyncio.gather(*reading_tasks, return_exceptions=True)
+        for old_client in old_clients:
+            live_stream.disconnect(old_client)
+        if new_client is not None:
+            new_stream.disconnect(new_client)
+        new_stream.setStatus('Offline', 'Test completed.', True)
+        live_stream.setStatus('Offline', 'Test completed.', True)
+        for _ in range(100):
+            if FAKE_MIRAKURUN.open_stream_count == 0:
+                break
+            await asyncio.sleep(0.1)
+        assert FAKE_MIRAKURUN.open_stream_count == 0
+        general.backend = original_backend
+        general.always_receive_tv_from_mirakurun = original_receive_setting
