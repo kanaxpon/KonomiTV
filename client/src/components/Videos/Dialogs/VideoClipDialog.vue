@@ -7,22 +7,31 @@
             <v-card-text class="pt-2 pb-0">
                 <div class="text-body-2 text-text-darken-1 mb-4"
                     v-html="ProgramUtils.decorateProgramInfo(program, 'title')"></div>
-                <div class="clip-preview mb-2">
-                    <canvas ref="previewCanvas" class="clip-preview__canvas" width="640" height="360"
-                        aria-label="切り抜きプレビュー" role="img"></canvas>
-                    <span v-if="!hasPreviewFrame" class="clip-preview__placeholder text-caption text-text-darken-1">映像を読み込んでいます…</span>
-                </div>
-                <VideoClipTimeline ref="timeline" v-model:selection="timelineRange" v-model:playhead="playheadMs"
-                    :duration-ms="durationMs" :sprite-url="spriteUrl" :tile="program.recorded_video.thumbnail_info?.tile ?? null"
-                    :format-position="formatPosition" @update:selection="setTimelineRange"
-                    @interact="emit('pausePreview')" @seek="seekPosition" />
-                <div class="d-flex flex-wrap align-center mb-2">
-                    <span class="text-body-2 mr-auto">再生位置 {{formatPosition(playheadMs)}}</span>
-                    <v-btn size="small" variant="text" color="text" :disabled="range === null && !previewPlaying"
-                        @click="preview">
-                        <Icon :icon="previewPlaying ? 'fluent:pause-16-regular' : 'fluent:play-16-regular'" width="16px" />
-                        <span class="ml-1">{{previewPlaying ? '一時停止' : '範囲を再生'}}</span>
-                    </v-btn>
+                <div class="clip-editor mb-2">
+                    <div class="clip-preview">
+                        <canvas ref="previewCanvas" class="clip-preview__canvas" width="640" height="360"
+                            aria-label="切り抜きプレビュー" role="img"></canvas>
+                        <span v-if="!hasPreviewFrame" class="clip-preview__placeholder text-caption text-text-darken-1">映像を読み込んでいます…</span>
+                    </div>
+                    <div class="clip-editor__controls">
+                        <VideoClipTimeline ref="timeline" v-model:selection="timelineRange" v-model:playhead="playheadMs"
+                            :duration-ms="durationMs" :sprite-url="spriteUrl" :tile="program.recorded_video.thumbnail_info?.tile ?? null"
+                            :format-position="formatPosition" @update:selection="setTimelineRange"
+                            @interact="emit('pausePreview')" @seek="seekPosition" />
+                        <div class="d-flex flex-wrap ga-2 text-caption clip-editor__times" aria-label="切り抜き範囲の時刻">
+                            <span>開始 {{formatPosition(timelineRange[0])}}</span>
+                            <span>終了 {{formatPosition(timelineRange[1])}}</span>
+                            <span v-if="range !== null">長さ {{formatPosition(range[1] - range[0])}}</span>
+                        </div>
+                        <div class="d-flex flex-wrap align-center mb-2">
+                            <span class="text-body-2 mr-auto">再生位置 {{formatPosition(playheadMs)}}</span>
+                            <v-btn size="small" variant="text" color="text" :disabled="range === null && !previewPlaying"
+                                @click="preview">
+                                <Icon :icon="previewPlaying ? 'fluent:pause-16-regular' : 'fluent:play-16-regular'" width="16px" />
+                                <span class="ml-1">{{previewPlaying ? '一時停止' : '範囲を再生'}}</span>
+                            </v-btn>
+                        </div>
+                    </div>
                 </div>
                 <v-row dense>
                     <v-col v-for="boundary in boundaries" :key="boundary.label" cols="12" sm="6">
@@ -42,8 +51,8 @@
                     </v-col>
                 </v-row>
                 <div class="d-flex flex-wrap align-center mt-1">
-                    <span v-if="range !== null" class="text-body-2 mr-auto">区間の長さ {{formatPosition(range[1] - range[0])}}</span>
-                    <span v-else class="text-body-2 text-error mr-auto">開始位置と終了位置を録画の範囲内で指定してください。</span>
+                    <span v-if="range === null" class="text-body-2 text-error">開始位置と終了位置を録画の範囲内で指定してください。</span>
+                    <v-spacer />
                     <v-btn size="small" variant="text" color="text" @click="resetRange">
                         <Icon icon="fluent:arrow-reset-20-filled" width="16px" />
                         <span class="ml-1">リセット</span>
@@ -423,6 +432,23 @@ async function downloadClip(clip: IVideoClip) {
 
 </script>
 <style lang="scss" scoped>
+
+.clip-editor {
+    @include smartphone-horizontal {
+        display: grid;
+        grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+        align-items: center;
+        gap: 12px;
+    }
+
+    &__controls {
+        min-width: 0;
+    }
+
+    &__times {
+        font-variant-numeric: tabular-nums;
+    }
+}
 
 .clip-preview {
     position: relative;
