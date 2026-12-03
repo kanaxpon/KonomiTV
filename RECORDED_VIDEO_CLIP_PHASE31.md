@@ -19,3 +19,18 @@ Linux の HTTPS 開発環境（TCP 7100）で検証した。開発環境には�
 - lint、型検査、ビルドが成功した。本番コンテナの ID と起動時刻は開発環境の更新前後で一致した。
 
 スマートフォン・タブレット実機、Safari、プレビューと MP4 のフレーム単位の一致は未検証。Phase 4 は利用者による画面確認後に進める。
+
+## Tailscale 接続の調査と運用
+
+開発版を開けず、バージョン情報の取得エラーが報告された。LAN の HTTPS 7100 は録画一覧とバージョン API を 200 で返した。同じホストの Tailscale アドレスの 7100 では Chromium が `ERR_CONNECTION_REFUSED` を記録し、開発コンテナのアクセスログには到達しなかった。LAN のリレーは LAN アドレスだけにバインドされ、Tailscale Serve の構成は空だった。以前にエラーを表示した画面の URL は特定できていない。
+
+開発コンテナをホストのループバック TCP 17100 に公開している場合、既存の Tailnet ポリシーを使って TCP 7100 を転送する。Akebi が HTTPS を処理する構成で、ブラウザーは Tailscale IPv4 のドットをハイフンに置き換えた `.local.konomi.tv` のホスト名で、HTTPS の 7100 に接続する。
+
+```sh
+sudo tailscale serve --bg --tcp=7100 tcp://127.0.0.1:17100
+tailscale serve status
+```
+
+7100 の転送だけを撤去するには `sudo tailscale serve --tcp=7100 off` を実行する。Funnel、CORS、既存の Tailnet アクセスルールの変更は不要。通常の録画一覧・再生・切り抜きの API は、ブラウザーで開いた HTTPS オリジンと同じポートを使用する。
+
+設定後、サーバー上の Chromium で LAN アドレスと Tailscale アドレスの両方を比較した。どちらも Secure Context で、バージョン API・HLS セグメント・既存タイル画像は 200、切り抜き開始は 202、ダウンロード許可は 204 で、ブラウザーから MP4 を保存できた。開発 API の別オリジンに対するプリフライトは両方の経路で拒否された。録画と切り抜き操作で WebSocket 接続は観測されなかった。別端末からの接続とライブ実況の WebSocket は未検証。本番コンテナの ID と起動時刻は作業前後で一致した。
