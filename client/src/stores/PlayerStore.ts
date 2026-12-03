@@ -57,6 +57,7 @@ export type PlayerEvents = {
     // 録画再生時: UI コンポーネントからプレイヤーに指定秒数へのシークを要求する
     SeekRequest: {
         playback_position: number;  // シーク先の再生位置 (秒)
+        autoplay?: boolean;  // 省略時はシーク後に再生する
     }
 };
 

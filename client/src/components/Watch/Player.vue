@@ -17,7 +17,7 @@
         <v-progress-circular indeterminate size="60" width="6" class="watch-player__buffering"
             :class="{'watch-player__buffering--display': playerStore.is_video_buffering}">
         </v-progress-circular>
-        <div class="watch-player__dplayer"></div>
+        <div class="watch-player__dplayer" ref="dplayerRoot"></div>
         <div class="watch-player__dplayer-setting-cover"
             :class="{'watch-player__dplayer-setting-cover--display': playerStore.is_player_setting_panel_open}"
             @click="handleSettingCoverClick"></div>
@@ -30,6 +30,10 @@
                 @click="playerStore.is_zapping = true; $router.push({path: `/tv/watch/${settingsStore.settings.tv_channel_up_down_buttons_reverse ? channelsStore.channel.next.display_channel_id : channelsStore.channel.previous.display_channel_id}`})">
                 <Icon class="switch-button-icon" icon="fluent:ios-arrow-left-24-filled" width="32px" style="transform: rotate(90deg)" />
             </div>
+            <button v-if="canShowClip" v-ripple type="button" class="switch-button"
+                v-ftooltip.left="'切り抜き'" aria-label="切り抜き" @click="openClipDialog">
+                <Icon class="switch-button-icon" icon="fluent:cut-24-regular" width="26px" />
+            </button>
             <div v-ripple class="switch-button switch-button-panel"
                 :class="{'switch-button-panel--open': playerStore.is_panel_display}"
                 @click="playerStore.is_panel_display = !playerStore.is_panel_display">
@@ -41,19 +45,24 @@
                 <Icon class="switch-button-icon" icon="fluent:ios-arrow-right-24-filled" width="33px" style="transform: rotate(90deg)" />
             </div>
         </div>
+        <VideoClipDialog v-if="canShowClip" :key="playerStore.recorded_program.id" v-model="isClipDialogShown"
+            :program="playerStore.recorded_program" :get-playback-position="getPlaybackPosition"
+            @seek="seekClipPosition" @preview="previewClip" />
     </div>
 </template>
 <script setup lang="ts">
 
-import { PropType } from 'vue';
+import { computed, onBeforeUnmount, PropType, ref, watch } from 'vue';
 
+import VideoClipDialog from '@/components/Videos/Dialogs/VideoClipDialog.vue';
+import Message from '@/message';
 import useChannelsStore from '@/stores/ChannelsStore';
 import usePlayerStore from '@/stores/PlayerStore';
 import useSettingsStore from '@/stores/SettingsStore';
 import Utils from '@/utils';
 
 // Props の定義
-defineProps({
+const props = defineProps({
     playback_mode: {
         type: String as PropType<'Live' | 'Video'>,
         required: true,
@@ -64,6 +73,93 @@ defineProps({
 const channelsStore = useChannelsStore();
 const playerStore = usePlayerStore();
 const settingsStore = useSettingsStore();
+
+const dplayerRoot = ref<HTMLDivElement | null>(null);
+const isClipDialogShown = ref(false);
+const canShowClip = computed(() => props.playback_mode === 'Video'
+    && playerStore.offline_video === null
+    && playerStore.recorded_program.id > 0
+    && playerStore.recorded_program.recorded_video.duration > 0
+    && playerStore.recorded_program.recorded_video.status === 'Recorded');
+let stopClipPreview: (() => void) | null = null;
+
+const getCurrentVideo = () => dplayerRoot.value?.querySelector<HTMLVideoElement>('video.dplayer-video-current') ?? null;
+const getPlaybackPosition = () => {
+    const video = getCurrentVideo();
+    return video && video.readyState > 0 && Number.isFinite(video.currentTime) ? video.currentTime : null;
+};
+
+const openClipDialog = () => {
+    if (Utils.getAccessToken() === null) {
+        Message.warning('切り抜きを使うにはログインしてください。');
+        return;
+    }
+    stopClipPreview?.();
+    isClipDialogShown.value = true;
+};
+
+const seekClipPosition = (seconds: number) => {
+    isClipDialogShown.value = false;
+    playerStore.event_emitter.emit('SeekRequest', {playback_position: seconds, autoplay: false});
+};
+
+const previewClip = (startSeconds: number, endSeconds: number) => {
+    const video = getCurrentVideo();
+    if (!video || getPlaybackPosition() === null) {
+        Message.warning('映像の読み込み後にプレビューしてください。');
+        return;
+    }
+    stopClipPreview?.();
+    isClipDialogShown.value = false;
+    const recordingId = playerStore.recorded_program.id;
+    const listeners = new AbortController();
+    let frame = 0;
+    let reachedStart = false;
+
+    const stop = () => {
+        listeners.abort();
+        cancelAnimationFrame(frame);
+        stopClipPreview = null;
+    };
+    stopClipPreview = stop;
+    const finish = () => {
+        stop();
+        playerStore.event_emitter.emit('SeekRequest', {playback_position: endSeconds, autoplay: false});
+        isClipDialogShown.value = true;
+    };
+    const tick = () => {
+        // 画質切替や録画の切替後は、元の範囲による停止を解除する
+        if (recordingId !== playerStore.recorded_program.id || getCurrentVideo() !== video) {
+            stop();
+            return;
+        }
+        if (!video.seeking && video.currentTime >= startSeconds - 0.05) {
+            reachedStart = true;
+        }
+        if (reachedStart && !video.seeking && video.currentTime >= endSeconds) {
+            finish();
+            return;
+        }
+        frame = requestAnimationFrame(tick);
+    };
+
+    // プレビュー開始後に利用者が自分でシーク・一時停止した場合は、終了点の自動停止を解除する
+    video.addEventListener('seeking', () => {
+        if (reachedStart) stop();
+    }, {signal: listeners.signal});
+    video.addEventListener('pause', () => {
+        if (reachedStart) stop();
+    }, {signal: listeners.signal});
+    video.addEventListener('ended', finish, {signal: listeners.signal});
+    playerStore.event_emitter.emit('SeekRequest', {playback_position: startSeconds});
+    frame = requestAnimationFrame(tick);
+};
+
+watch([canShowClip, () => playerStore.recorded_program.id], () => {
+    isClipDialogShown.value = false;
+    stopClipPreview?.();
+});
+onBeforeUnmount(() => stopClipPreview?.());
 
 // watch-player__dplayer-setting-cover がクリックされたとき、設定パネルを閉じる
 const handleSettingCoverClick = () => {

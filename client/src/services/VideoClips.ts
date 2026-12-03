@@ -1,0 +1,92 @@
+import APIClient, { type IErrorResponse } from '@/services/APIClient';
+import Utils from '@/utils';
+
+
+export type VideoClipQuality = 'High' | 'Standard' | 'Low';
+export type VideoClipState = 'Running' | 'Finalizing' | 'Completed' | 'Cancelling' | 'Cancelled' | 'Failed';
+
+export interface IVideoClip {
+    id: string;
+    video_id: number;
+    start_position_ms: number;
+    end_position_ms: number;
+    quality: VideoClipQuality;
+    filename: string;
+    state: VideoClipState;
+    processed_ms: number;
+    encoder: 'FFmpeg' | 'QSV' | null;
+    expires_at: string | null;
+    error_code: string | null;
+}
+
+export interface IVideoClipCreateRequest {
+    start_position_ms: number;
+    end_position_ms: number;
+    quality: VideoClipQuality;
+    filename?: string;
+}
+
+
+class VideoClips {
+
+    static isProcessing(clip: IVideoClip): boolean {
+        return clip.state === 'Running' || clip.state === 'Finalizing' || clip.state === 'Cancelling';
+    }
+
+    static async list(videoId: number, signal: AbortSignal): Promise<IVideoClip[]> {
+        const response = await APIClient.get<IVideoClip[]>(`/videos/${videoId}/clips`, {signal});
+        if (response.type === 'error') {
+            throw VideoClips.getError(response, '切り抜きの状態を取得できませんでした。');
+        }
+        return response.data;
+    }
+
+    static async create(videoId: number, request: IVideoClipCreateRequest): Promise<IVideoClip> {
+        const response = await APIClient.post<IVideoClip>(`/videos/${videoId}/clips`, request);
+        if (response.type === 'error') {
+            throw VideoClips.getError(response, 'MP4 変換を開始できませんでした。');
+        }
+        return response.data;
+    }
+
+    static async cancel(clip: IVideoClip): Promise<IVideoClip> {
+        const response = await APIClient.delete<IVideoClip>(`/videos/${clip.video_id}/clips/${clip.id}`);
+        if (response.type === 'error') {
+            throw VideoClips.getError(response, 'MP4 変換をキャンセルできませんでした。');
+        }
+        return response.data;
+    }
+
+    static async authorizeDownload(clip: IVideoClip): Promise<string> {
+        const path = `/videos/${clip.video_id}/clips/${clip.id}/download`;
+        const response = await APIClient.post<void>(path);
+        if (response.type === 'error') {
+            throw VideoClips.getError(response, 'MP4 をダウンロードできませんでした。');
+        }
+        // Cookie 発行後、ブラウザーの添付ダウンロードへ引き継ぐ
+        return Utils.api_base_url + path;
+    }
+
+    static getFailureMessage(clip: IVideoClip): string {
+        if (clip.error_code === 'InsufficientStorage') {
+            return 'サーバーの空き容量が不足しています。';
+        }
+        if (clip.error_code === 'TimedOut') {
+            return 'MP4 変換が時間内に完了しませんでした。';
+        }
+        return 'MP4 に変換できませんでした。範囲を調整してお試しください。';
+    }
+
+    private static getError(response: IErrorResponse, fallback: string): Error {
+        switch (response.status) {
+            case 401: return new Error('切り抜きを使うにはログインしてください。');
+            case 404: return new Error('録画または切り抜きが見つかりません。');
+            case 422: return new Error('録画の状態と切り抜き範囲を確認してください。');
+            case 429: return new Error('サーバーで別の MP4 を変換中です。完了してからお試しください。');
+            case 507: return new Error('サーバーの空き容量が不足しています。');
+            default: return new Error(fallback);
+        }
+    }
+}
+
+export default VideoClips;

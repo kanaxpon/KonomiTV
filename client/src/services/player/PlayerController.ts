@@ -1166,8 +1166,13 @@ class PlayerController {
             player_store.event_emitter.off('SeekRequest');  // SeekRequest イベントの全てのイベントハンドラーを削除
             player_store.event_emitter.on('SeekRequest', (event) => {
                 if (this.destroyed === true || this.player === null) return;
+                if (event.autoplay === false) {
+                    this.player.pause();
+                }
                 this.player.seek(event.playback_position);
-                this.player.play();
+                if (event.autoplay !== false) {
+                    this.player.play();
+                }
             });
         }
 
