@@ -437,7 +437,7 @@ async function downloadClip(clip: IVideoClip) {
     @include smartphone-horizontal {
         display: grid;
         grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
-        align-items: center;
+        align-items: start;
         gap: 12px;
     }
 
@@ -460,6 +460,10 @@ async function downloadClip(clip: IVideoClip) {
 
     @include smartphone-horizontal {
         width: min(100%, 245px);
+    }
+
+    @include smartphone-horizontal-short {
+        width: min(100%, 200px);
     }
 
     &__canvas {
