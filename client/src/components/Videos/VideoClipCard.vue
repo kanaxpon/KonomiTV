@@ -19,7 +19,7 @@
                     v-html="ProgramUtils.decorateProgramInfo({title: clip.program_title || '録画番組'}, 'title')"></h3>
                 <v-menu location="bottom end">
                     <template #activator="{props}">
-                        <v-btn v-bind="props" variant="text" color="text" icon size="44" aria-label="切り抜きの操作">
+                        <v-btn v-bind="props" class="video-clip-card__menu" variant="text" color="text" icon size="44" aria-label="切り抜きの操作">
                             <Icon icon="fluent:more-vertical-20-regular" width="20px" />
                         </v-btn>
                     </template>
@@ -54,8 +54,10 @@
                 <template v-if="clip.file_size !== null"> · {{Utils.formatBytes(clip.file_size)}}</template>
                 <template v-if="clip.custom_filename"> · ファイル名指定</template>
             </div>
-            <div v-if="clip.completed_at || clip.created_at" class="text-caption text-text-darken-1">
-                生成 {{dayjs(clip.completed_at ?? clip.created_at).format('YYYY/MM/DD HH:mm')}}
+            <div class="d-flex flex-wrap ga-0 ga-sm-3 text-caption text-text-darken-1">
+                <div v-if="clip.completed_at || clip.created_at">
+                    生成 {{dayjs(clip.completed_at ?? clip.created_at).format('YYYY/MM/DD HH:mm')}}
+                </div>
             </div>
             <div v-if="clip.state === 'Completed' && clip.expires_at" class="text-caption text-text-darken-1">
                 自動削除 {{dayjs(clip.expires_at).format('YYYY/MM/DD HH:mm')}}
@@ -155,7 +157,20 @@ onBeforeUnmount(() => {
         line-height: 1;
     }
 
+    @media (min-width: 600px) {
+        &__menu {
+            position: absolute;
+            top: -6px;
+            right: 0;
+        }
+
+        h3 {
+            padding-right: 44px;
+        }
+    }
+
     &__details {
+        position: relative;
         min-width: 0;
         overflow-wrap: anywhere;
 
