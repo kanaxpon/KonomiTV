@@ -265,6 +265,24 @@ class VideoClip(BaseModel):
     encoder: Literal['FFmpeg', 'QSV'] | None = None
     expires_at: datetime | None = None
     error_code: str | None = None
+    program_title: str = ''
+    completed_at: datetime | None = None
+    duration_ms: int | None = None
+    file_size: int | None = None
+
+
+class VideoClips(BaseModel):
+    clips: list[VideoClip]
+    total_size: int
+
+
+class VideoClipsDeleteRequest(BaseModel):
+    clip_ids: Annotated[list[Annotated[str, StringConstraints(pattern=r'^[0-9a-f]{32}$')]], Field(min_length=1, max_length=128)]
+
+
+class VideoClipsDeleteResult(BaseModel):
+    deleted_ids: list[str]
+    unavailable_ids: list[str]
 
 
 class VideoClipCreateRequest(BaseModel):

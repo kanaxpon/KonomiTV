@@ -350,6 +350,7 @@ class _ServerSettingsTV(BaseModel):
     debug_mode_ts_path: FilePath | None = None
 
 class _ServerSettingsVideo(BaseModel):
+    clip_retention_hours: Annotated[int, Field(strict=True, ge=1, le=720)] = 24
     recorded_folders: list[DirectoryPath] = []
     exclude_scan_paths: list[str] = []
     recorded_folders_polling_interval: Annotated[float, Field(ge=0.1, strict=True, allow_inf_nan=False)] = 5.0

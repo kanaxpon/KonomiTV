@@ -10,8 +10,10 @@ from pathlib import Path
 from uuid import uuid4
 
 import anyio
+from pydantic import BaseModel, ValidationError
 
 from app import logging
+from app.config import Config
 from app.constants import DATA_DIR, TEST_SUFFIX
 from app.models.RecordedProgram import RecordedProgram
 from app.schemas import VideoClip, VideoClipCreateRequest, VideoClipState
@@ -26,6 +28,12 @@ CLIP_DIR = DATA_DIR / f'video-clips{TEST_SUFFIX}'
 DOWNLOAD_COOKIE = 'konomitv_clip_download'
 DOWNLOAD_SECONDS = 300
 RETENTION = timedelta(hours=24)
+MAX_CLIP_STORAGE_BYTES = 64 * 1024**3
+
+
+class StoredVideoClip(BaseModel):
+    owner_id: int
+    clip: VideoClip
 
 
 @dataclass
@@ -43,6 +51,10 @@ class VideoClipJob:
     def path(self) -> anyio.Path:
         # 録画スキャナーの対象外の拡張子を使い、添付名だけ .mp4 にする
         return anyio.Path(CLIP_DIR / f'{self.clip.id}.clip')
+
+    @property
+    def metadata_path(self) -> anyio.Path:
+        return self.path.with_suffix('.json')
 
     def issueDownloadToken(self) -> str:
         token = secrets.token_urlsafe(32)
@@ -111,6 +123,26 @@ class VideoClipJobs:
 
         directory = anyio.Path(CLIP_DIR)
         await directory.mkdir(parents=True, exist_ok=True)
+        # 完了済みのメタデータだけを復元する。異常終了で残った部分出力は後続の整理で回収する
+        async for metadata_path in directory.glob('*.json'):
+            clip_id = metadata_path.stem
+            if re.fullmatch(r'[0-9a-f]{32}', clip_id) is None or await metadata_path.is_symlink():
+                continue
+            try:
+                stored = StoredVideoClip.model_validate_json(await metadata_path.read_bytes())
+                clip = stored.clip
+                if (clip.id != clip_id or clip.state != 'Completed' or clip.completed_at is None
+                        or clip.expires_at is None or clip.file_size is None
+                        or clip.expires_at.tzinfo is None or clip.completed_at.tzinfo is None):
+                    continue
+                job = VideoClipJob(clip, stored.owner_id)
+                if await job.path.is_symlink() or not await job.path.is_file():
+                    continue
+                if (await job.path.stat()).st_size != clip.file_size:
+                    continue
+                self.jobs[clip_id] = job
+            except (OSError, ValidationError) as error:
+                logging.warning('[VideoClipJobs] Failed to restore clip metadata.', exc_info=error)
         await self.purge()
         self.cleanup_task = asyncio.create_task(self.cleanupLoop())
 
@@ -155,7 +187,9 @@ class VideoClipJobs:
         try:
             duration = (request.end_position_ms - request.start_position_ms) / 1000
             free = (await asyncio.to_thread(shutil.disk_usage, CLIP_DIR)).free
-            if free < DISK_RESERVE_BYTES + VideoClipEncodingTask.estimateBytes(duration):
+            estimate = VideoClipEncodingTask.estimateBytes(duration)
+            stored_size = sum(job.clip.file_size or 0 for job in self.jobs.values() if job.clip.state == 'Completed')
+            if free < DISK_RESERVE_BYTES + estimate or stored_size + estimate > MAX_CLIP_STORAGE_BYTES:
                 raise VideoClipEncodingError('InsufficientStorage')
             clip = VideoClip(
                 id=uuid4().hex,
@@ -164,6 +198,7 @@ class VideoClipJobs:
                 end_position_ms=request.end_position_ms,
                 quality=request.quality,
                 filename=FormatClipFilename(program, request),
+                program_title=program.title,
             )
             job = VideoClipJob(clip, owner_id)
             self.jobs[clip.id] = job
@@ -199,6 +234,7 @@ class VideoClipJobs:
         job.removing = True
         try:
             await job.path.unlink(missing_ok=True)
+            await job.metadata_path.unlink(missing_ok=True)
             self.jobs.pop(job.clip.id, None)
         finally:
             job.removing = False
@@ -216,6 +252,7 @@ class VideoClipJobs:
 
         job.started = True
         temporary = job.path.with_suffix('.part')
+        temporary_metadata = job.metadata_path.with_suffix('.json.tmp')
         terminal_state: VideoClipState = 'Failed'
         try:
             if job.clip.state == 'Cancelling':
@@ -227,8 +264,19 @@ class VideoClipJobs:
                 await task.run()
             # 非同期ファイル移動とキャンセルが重なった場合も、finally で未公開の成果物を回収する
             await temporary.replace(job.path)
+            completed_at = datetime.now(UTC)
+            completed = job.clip.model_copy(update={
+                'state': 'Completed',
+                'completed_at': completed_at,
+                'expires_at': completed_at + timedelta(hours=Config().video.clip_retention_hours),
+                'file_size': (await job.path.stat()).st_size,
+                'processed_ms': job.clip.end_position_ms - job.clip.start_position_ms,
+            })
+            # 完成ファイルと検証済みの管理情報がそろった時点で公開する
+            await temporary_metadata.write_text(StoredVideoClip(owner_id=job.owner_id, clip=completed).model_dump_json(), encoding='utf-8')
+            await temporary_metadata.replace(job.metadata_path)
+            job.clip = completed
             terminal_state = 'Completed'
-            job.clip.processed_ms = job.clip.end_position_ms - job.clip.start_position_ms
         except asyncio.CancelledError:
             terminal_state = 'Cancelled'
         except VideoClipEncodingError as error:
@@ -245,10 +293,13 @@ class VideoClipJobs:
                 if terminal_state != 'Completed':
                     await temporary.unlink(missing_ok=True)
                     await job.path.unlink(missing_ok=True)
+                    await temporary_metadata.unlink(missing_ok=True)
+                    await job.metadata_path.unlink(missing_ok=True)
             except OSError as error:
                 logging.warning(f'[VideoClipJobs] Could not remove partial output. [clip_id: {job.clip.id}]', exc_info=error)
             finally:
-                job.clip.expires_at = datetime.now(UTC) + RETENTION
+                if terminal_state != 'Completed':
+                    job.clip.expires_at = datetime.now(UTC) + RETENTION
                 job.clip.state = terminal_state
                 self.active = False
 
@@ -268,7 +319,7 @@ class VideoClipJobs:
 
         # ジョブに紐づかない専用ファイルは再起動前に作成されたもの。現在の処理と同じ ID は保持する
         async for path in anyio.Path(CLIP_DIR).iterdir():
-            match = re.fullmatch(r'([0-9a-f]{32})\.(?:clip|part)', path.name)
+            match = re.fullmatch(r'([0-9a-f]{32})\.(?:clip|part|json(?:\.tmp)?)', path.name)
             if match is None:
                 continue
             job = self.jobs.get(match[1])

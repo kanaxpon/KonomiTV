@@ -127,3 +127,36 @@ async def test_clip_startup_removes_only_managed_output(tmp_path: Path, monkeypa
         assert unrelated.exists()
     finally:
         await manager.stop()
+
+
+async def test_clip_completed_metadata_survives_restart_and_expiry(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ 完成済みの出力を復元し、転送中は期限切れを回収しない。 """
+
+    monkeypatch.setattr(VideoClipJobs, 'CLIP_DIR', tmp_path)
+    clip = VideoClip(
+        id=uuid4().hex, video_id=1, start_position_ms=0, end_position_ms=1000,
+        quality='Standard', filename='test.mp4', state='Completed',
+        program_title='録画番組', completed_at=datetime.now(UTC), duration_ms=1000, file_size=5,
+        expires_at=datetime.now(UTC) + VideoClipJobs.RETENTION,
+    )
+    original = VideoClipJobs.VideoClipJob(clip, 123)
+    await original.path.write_bytes(b'video')
+    await original.metadata_path.write_text(VideoClipJobs.StoredVideoClip(owner_id=123, clip=clip).model_dump_json())
+    manager = VideoClipJobs.VideoClipJobs()
+    await manager.start()
+    try:
+        restored = manager.jobs[clip.id]
+        assert restored.owner_id == 123 and restored.clip == clip
+        restored.readers = 1
+        restored.clip.expires_at = datetime.now(UTC)
+        await manager.purge()
+        assert await restored.path.is_file() and await restored.metadata_path.is_file()
+        restored.readers = 0
+        await manager.purge()
+        assert not await restored.path.exists() and not await restored.metadata_path.exists()
+        assert clip.id not in manager.jobs
+    finally:
+        await manager.stop()

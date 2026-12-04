@@ -808,6 +808,58 @@ async def VideosSearchAPI(
         )
 
 
+@router.get('/clips', response_model=schemas.VideoClips, summary='自分の切り抜き一覧 API')
+async def VideoClipLibraryAPI(current_user: Annotated[User, Depends(GetCurrentUser)]) -> schemas.VideoClips:
+    """
+    Args:
+        current_user: ログイン中の利用者。
+    Returns:
+        VideoClips: 所有するジョブと、表示対象の完成ファイルの合計容量。
+    """
+
+    now = datetime.now(UTC)
+    clips: list[schemas.VideoClip] = []
+    for job in VIDEO_CLIP_JOBS.jobs.values():
+        if job.owner_id != current_user.id or job.removing:
+            continue
+        if job.clip.expires_at is None or now < job.clip.expires_at:
+            clips.append(job.clip)
+    clips.sort(key=lambda clip: clip.completed_at or datetime.max.replace(tzinfo=UTC), reverse=True)
+    return schemas.VideoClips(clips=clips, total_size=sum(clip.file_size or 0 for clip in clips))
+
+
+@router.delete('/clips', response_model=schemas.VideoClipsDeleteResult, summary='自分の切り抜きをまとめて削除する API')
+async def VideoClipLibraryDeleteAPI(
+    current_user: Annotated[User, Depends(GetCurrentUser)],
+    request: schemas.VideoClipsDeleteRequest,
+) -> schemas.VideoClipsDeleteResult:
+    """
+    Args:
+        current_user: ログイン中の利用者。
+        request: 削除を確認した完了済みジョブの ID。
+    Returns:
+        VideoClipsDeleteResult: 削除できた ID と、削除できなかった ID。
+    """
+
+    deleted_ids: list[str] = []
+    unavailable_ids: list[str] = []
+    for clip_id in dict.fromkeys(request.clip_ids):
+        job = VIDEO_CLIP_JOBS.jobs.get(clip_id)
+        if job is None or job.owner_id != current_user.id or job.clip.state != 'Completed':
+            unavailable_ids.append(clip_id)
+            continue
+        try:
+            removed = await VIDEO_CLIP_JOBS.remove(job)
+        except OSError as error:
+            logging.warning(f'[VideosRouter] Failed to delete clip. [clip_id: {clip_id}]', exc_info=error)
+            removed = False
+        if removed:
+            deleted_ids.append(clip_id)
+        else:
+            unavailable_ids.append(clip_id)
+    return schemas.VideoClipsDeleteResult(deleted_ids=deleted_ids, unavailable_ids=unavailable_ids)
+
+
 @router.get(
     '/{video_id}',
     summary = '録画番組 API',

@@ -214,6 +214,7 @@ class VideoClipEncodingTask:
                 raise VideoClipEncodingError('OutputInvalid') from error
             if not (0 <= start <= tolerance and abs(end - duration) <= tolerance):
                 raise VideoClipEncodingError('OutputInvalid')
+        self.clip.duration_ms = round(actual_duration * 1000)
 
     async def monitorDisk(self, process_task: asyncio.Task[bytes], duration: float) -> None:
         """
