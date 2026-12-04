@@ -1,11 +1,11 @@
 <template>
-    <v-dialog v-model="isShown" max-width="720" scrollable>
-        <v-card @keydown="stopPlayerShortcut">
-            <v-card-title class="d-flex justify-center pt-6 font-weight-bold">
+    <v-dialog v-model="isShown" max-width="720" content-class="clip-dialog" scrollable>
+        <v-card class="clip-dialog__card" :style="viewportStyle" @keydown="stopPlayerShortcut">
+            <v-card-title class="d-flex justify-center pt-6 font-weight-bold clip-dialog__title">
                 録画を切り抜く
             </v-card-title>
-            <v-card-text class="pt-2 pb-0">
-                <div class="text-body-2 text-text-darken-1 mb-4"
+            <v-card-text class="pt-2 pb-0 clip-dialog__body">
+                <div class="text-body-2 text-text-darken-1 clip-dialog__program mb-4"
                     v-html="ProgramUtils.decorateProgramInfo(program, 'title')"></div>
                 <v-sheet class="clip-editor mb-4 pa-3" color="background-lighten-1" rounded="lg">
                     <div class="clip-preview overflow-hidden rounded">
@@ -52,48 +52,48 @@
                             :duration-ms="durationMs" :sprite-url="spriteUrl" :tile="program.recorded_video.thumbnail_info?.tile ?? null"
                             :format-position="VideoClips.formatPosition" @update:selection="setTimelineRange"
                             @interact="pauseRangePreview()" @seek="seekPosition" />
+                        <div class="d-flex justify-center align-baseline ga-2 mt-1">
+                            <span class="text-caption text-text-darken-1">切り抜き時間</span>
+                            <output class="text-body-1 font-weight-bold text-secondary clip-editor__times" aria-live="off">
+                                {{range === null ? '—' : VideoClips.formatPosition(range[1] - range[0])}}
+                            </output>
+                        </div>
                     </div>
                 </v-sheet>
-                <v-row dense>
-                    <v-col v-for="boundary in boundaries" :key="boundary.label" cols="12" sm="6">
+                <div class="clip-boundaries">
+                    <div v-for="boundary in boundaries" :key="boundary.label" class="clip-boundaries__field">
                         <v-text-field v-model="boundary.text.value" :label="boundary.label"
                             @update:model-value="clearBoundaryFrame(boundary.end)"
-                            variant="outlined" density="comfortable" color="primary" hide-details />
-                        <div class="d-flex flex-wrap mt-1">
-                            <v-btn size="small" variant="text" color="text" @click="setCurrentPosition(boundary.end)">
+                            variant="outlined" density="compact" color="primary" hide-details />
+                        <div class="d-flex flex-wrap clip-boundaries__actions">
+                            <v-btn size="small" class="clip-setting-button" variant="text" color="text" @click="setCurrentPosition(boundary.end)">
                                 <Icon icon="fluent:clock-16-regular" width="16px" />
                                 <span class="ml-1">{{currentFrame !== null && (!boundary.end || currentFrame.end_ms !== null)
                                     ? (boundary.end ? 'このコマを終了' : 'このコマを開始') : '現在位置を使う'}}</span>
                             </v-btn>
-                            <v-btn size="small" variant="text" color="text"
-                                :disabled="parsePosition(boundary.text.value) === null" @click="seek(boundary.text.value)">
+                            <v-btn size="small" class="clip-setting-button" variant="text" color="text" aria-label="この位置へ移動"
+                                v-ftooltip.bottom="'この位置へ移動'" :disabled="parsePosition(boundary.text.value) === null"
+                                @click="seek(boundary.text.value)">
                                 <Icon icon="fluent:arrow-enter-16-regular" width="16px" />
-                                <span class="ml-1">この位置へ移動</span>
+                                <span class="ml-1 clip-boundaries__seek-label">この位置へ移動</span>
                             </v-btn>
                         </div>
-                    </v-col>
-                </v-row>
-                <div class="d-flex flex-wrap align-center mt-1">
+                    </div>
+                </div>
+                <div class="d-flex flex-wrap align-center">
                     <span v-if="range === null" class="text-body-2 text-error">開始位置と終了位置を録画の範囲内で指定してください。</span>
-                    <span v-else class="text-body-2 clip-editor__times">
-                        切り抜き時間 {{VideoClips.formatPosition(range[1] - range[0])}}
-                    </span>
                     <v-spacer />
-                    <v-btn size="small" variant="text" color="text" @click="resetRange">
+                    <v-btn size="small" class="clip-setting-button" variant="text" color="text" @click="resetRange">
                         <Icon icon="fluent:arrow-reset-20-filled" width="16px" />
                         <span class="ml-1">リセット</span>
                     </v-btn>
                 </div>
-                <v-row class="mt-2" dense>
-                    <v-col cols="12" sm="4">
-                        <v-select v-model="quality" :items="qualityItems" label="保存画質"
-                            variant="outlined" density="comfortable" color="primary" hide-details />
-                    </v-col>
-                    <v-col cols="12" sm="8">
-                        <v-text-field v-model="filename" label="保存ファイル名" :placeholder="defaultFilename" persistent-placeholder
-                            maxlength="240" variant="outlined" density="comfortable" color="primary" hide-details />
-                    </v-col>
-                </v-row>
+                <div class="clip-save-settings">
+                    <v-select v-model="quality" :items="qualityItems" label="保存画質"
+                        variant="outlined" density="compact" color="primary" hide-details />
+                    <v-text-field v-model="filename" label="保存ファイル名" :placeholder="defaultFilename" persistent-placeholder
+                        maxlength="240" variant="outlined" density="compact" color="primary" hide-details />
+                </div>
                 <v-alert v-if="loadError" variant="tonal" color="error" class="mt-4">
                     {{loadError}}
                     <v-btn variant="text" size="small" color="text" @click="refreshKey++">
@@ -106,7 +106,7 @@
                     <Icon :icon="showCompletedClips ? 'fluent:chevron-up-16-regular' : 'fluent:chevron-down-16-regular'" width="16px" />
                     <span class="ml-1">書き出し済み動画 ({{completedClipCount}})</span>
                 </v-btn>
-                <v-list v-if="visibleClips.length > 0" class="mt-3 rounded-lg" bg-color="background-lighten-1" density="compact">
+                <v-list v-if="visibleClips.length > 0" class="mt-3 rounded-lg clip-export-list" bg-color="background-lighten-1" density="compact">
                     <v-list-item v-for="clip in visibleClips" :key="clip.id" class="px-3">
                         <div class="d-flex flex-wrap align-center ga-2 py-2">
                             <div class="clip-job-details flex-grow-1">
@@ -134,13 +134,13 @@
                     </v-list-item>
                 </v-list>
             </v-card-text>
-            <v-card-actions class="pt-4 px-6 pb-6">
+            <v-card-actions class="pt-4 px-6 pb-6 clip-dialog__actions">
                 <v-spacer />
-                <v-btn color="text" variant="text" @click="isShown = false">
+                <v-btn color="text" variant="text" height="44" @click="isShown = false">
                     <Icon icon="fluent:dismiss-16-filled" width="18px" height="18px" />
                     <span class="ml-1">閉じる</span>
                 </v-btn>
-                <v-btn class="px-3" height="40" color="secondary" variant="flat" :loading="isStarting"
+                <v-btn class="px-3" height="44" color="secondary" variant="flat" :loading="isStarting"
                     :disabled="isLoading || loadError !== null || range === null || hasActiveClip" @click="startClip">
                     <Icon icon="fluent:cut-24-regular" width="18px" height="18px" />
                     <span class="ml-1">MP4 に変換</span>
@@ -172,6 +172,27 @@ const props = defineProps<{
 }>();
 const isShown = defineModel<boolean>({required: true});
 const userStore = useUserStore();
+const viewportStyle = ref({});
+watch(isShown, (shown, _, onCleanup) => {
+    const viewport = window.visualViewport;
+    if (!shown || viewport === null) return;
+    // ソフトウェアキーボードの表示中は実際に見えている領域へダイアログを収める
+    const update = () => {
+        viewportStyle.value = viewport.scale === 1 && viewport.height < window.innerHeight ? {
+            '--clip-viewport-height': `${viewport.height}px`,
+            '--clip-viewport-offset': `${viewport.offsetTop + (viewport.height - window.innerHeight) / 2}px`,
+        } : {};
+    };
+    update();
+    viewport.addEventListener('resize', update);
+    viewport.addEventListener('scroll', update);
+    onCleanup(() => {
+        viewport.removeEventListener('resize', update);
+        viewport.removeEventListener('scroll', update);
+        viewportStyle.value = {};
+    });
+});
+
 
 const timeline = ref<InstanceType<typeof VideoClipTimeline> | null>(null);
 const previewCanvas = ref<HTMLCanvasElement | null>(null);
@@ -669,6 +690,116 @@ async function cancelClip(clip: IVideoClip) {
 
 </script>
 <style lang="scss" scoped>
+
+
+.clip-setting-button {
+    height: 32px;
+}
+
+// スマホでは余白を詰め、ダイアログの本文が見える高さを確保する
+@mixin clip-dialog-compact {
+    :global(.v-dialog .clip-dialog.v-overlay__content) {
+        --clip-left: max(12px, env(safe-area-inset-left));
+        --clip-right: max(12px, env(safe-area-inset-right));
+        margin-block: 12px !important;
+        margin-inline: var(--clip-left) var(--clip-right) !important;
+        width: calc(100% - var(--clip-left) - var(--clip-right)) !important;
+        max-height: calc(100% - 24px);
+    }
+
+    .clip-dialog__card {
+        position: relative;
+        top: var(--clip-viewport-offset, 0px);
+        max-height: calc(100vh - 24px);
+        max-height: calc(var(--clip-viewport-height, 100dvh) - 24px
+            - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+    }
+
+    .clip-dialog__title {
+        padding-top: 12px !important;
+    }
+
+    .clip-dialog__body {
+        padding-inline: 12px !important;
+    }
+
+    .clip-dialog__program,
+    .clip-editor {
+        margin-bottom: 8px !important;
+    }
+
+    .clip-setting-button {
+        height: 44px;
+    }
+
+    .clip-dialog__actions {
+        padding: 4px 12px 8px !important;
+    }
+}
+
+@include smartphone-vertical {
+    @include clip-dialog-compact;
+}
+
+@include smartphone-horizontal {
+    @include clip-dialog-compact;
+}
+
+.clip-dialog__body {
+    min-height: 0;
+    scroll-padding-block: 8px;
+}
+
+.clip-boundaries,
+.clip-save-settings {
+    display: grid;
+    gap: 8px;
+}
+
+.clip-boundaries {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+
+    @media (max-width: 359px) {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    &__field {
+        min-width: 0;
+    }
+
+    @include smartphone-vertical {
+        &__actions .v-btn {
+            min-width: 44px;
+            padding-inline: 4px;
+            letter-spacing: normal;
+        }
+
+        @media (min-width: 360px) {
+            &__actions {
+                flex-wrap: nowrap !important;
+            }
+
+            &__seek-label {
+                display: none;
+            }
+        }
+    }
+}
+
+.clip-save-settings {
+    grid-template-columns: minmax(120px, 1fr) minmax(0, 2fr);
+
+    @include smartphone-vertical {
+        :deep(.v-select .v-field) {
+            --v-field-padding-start: 8px;
+            --v-field-padding-end: 8px;
+        }
+    }
+}
+
+.clip-export-list {
+    overflow-anchor: none;
+}
 
 .clip-editor {
     @include smartphone-horizontal {
