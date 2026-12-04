@@ -7,15 +7,16 @@ import { comlink } from 'vite-plugin-comlink';
 import { VitePWA } from 'vite-plugin-pwa';
 import vuetify, { transformAssetUrls } from 'vite-plugin-vuetify';
 
+import packageInfo from './package.json' with { type: 'json' };
+
 
 // Vite の設定
 // https://vitejs.dev/config/
 export default defineConfig({
-    // バージョン情報をビルド時に埋め込む
-    // ref: https://stackoverflow.com/a/68093777/17124142
+    // Vite を直接実行した場合も package.json のバージョンを埋め込む
     define: {
         'process.env': {},  // これがないと assert がエラーになる
-        'import.meta.env.KONOMITV_VERSION': JSON.stringify(process.env.npm_package_version),
+        'import.meta.env.KONOMITV_VERSION': JSON.stringify(packageInfo.version),
     },
     // ビルドの設定
     build: {
