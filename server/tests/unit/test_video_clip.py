@@ -190,19 +190,23 @@ async def test_clip_completed_metadata_survives_restart_and_expiry(
     )
     original = VideoClipJobs.VideoClipJob(clip, 123)
     await original.path.write_bytes(b'video')
+    await original.thumbnail_path.write_bytes(b'thumbnail')
     await original.metadata_path.write_text(VideoClipJobs.StoredVideoClip(owner_id=123, clip=clip).model_dump_json())
     manager = VideoClipJobs.VideoClipJobs()
     await manager.start()
     try:
         restored = manager.jobs[clip.id]
-        assert restored.owner_id == 123 and restored.clip == clip
+        assert restored.owner_id == 123
+        assert restored.clip == clip.model_copy(update={'custom_filename': True})
         restored.readers = 1
         restored.clip.expires_at = datetime.now(UTC)
         await manager.purge()
         assert await restored.path.is_file() and await restored.metadata_path.is_file()
+        assert await restored.thumbnail_path.is_file()
         restored.readers = 0
         await manager.purge()
         assert not await restored.path.exists() and not await restored.metadata_path.exists()
+        assert not await restored.thumbnail_path.exists()
         assert clip.id not in manager.jobs
     finally:
         await manager.stop()

@@ -266,6 +266,8 @@ class VideoClip(BaseModel):
     expires_at: datetime | None = None
     error_code: str | None = None
     program_title: str = ''
+    custom_filename: bool | None = None
+    created_at: datetime | None = None
     completed_at: datetime | None = None
     duration_ms: int | None = None
     file_size: int | None = None

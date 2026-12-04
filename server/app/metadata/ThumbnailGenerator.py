@@ -1919,6 +1919,11 @@ class ThumbnailGenerator:
         return score
 
 
+    def scoreVisualCandidate(self, image: NDArray[np.uint8]) -> float:
+        """ 顔検出を行わず、切り抜き等の候補画像に既存の画質評価を適用する。 """
+        return self.__computeImageScore(image, None, None, 1, 1)[0]
+
+
     def __computeImageScore(
         self,
         img_bgr: NDArray[np.uint8],

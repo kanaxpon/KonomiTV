@@ -43,6 +43,7 @@ from app.streams.VideoClipFrames import GetClipFrames, ResolveClipFrame
 from app.streams.VideoClipJobs import (
     DOWNLOAD_COOKIE,
     DOWNLOAD_SECONDS,
+    PLAYBACK_COOKIE,
     VIDEO_CLIP_JOBS,
     VideoClipJob,
 )
@@ -1015,6 +1016,44 @@ async def VideoClipDownloadAuthorizeAPI(job: Annotated[VideoClipJob, Depends(Get
     )
 
 
+@router.get('/{video_id}/clips/{clip_id}/thumbnail', summary='切り抜きの代表サムネイル API')
+async def VideoClipThumbnailAPI(job: Annotated[VideoClipJob, Depends(GetOwnedVideoClip)]) -> Response:
+    """ 所有する完成済み切り抜きの専用画像を取得する。 """
+    if job.clip.state != 'Completed':
+        raise HTTPException(status.HTTP_409_CONFLICT, 'ClipNotReady')
+    image = await VIDEO_CLIP_JOBS.thumbnail(job)
+    if image is None or job.removing or job.clip.expires_at is None or datetime.now(UTC) >= job.clip.expires_at:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, 'ClipThumbnailUnavailable')
+    return Response(image, media_type='image/webp', headers={'Cache-Control': 'private, no-store'})
+
+
+@router.post('/{video_id}/clips/{clip_id}/playback', status_code=204, summary='切り抜きの再生許可 API')
+async def VideoClipPlaybackAuthorizeAPI(job: Annotated[VideoClipJob, Depends(GetOwnedVideoClip)], response: Response):
+    """ ネイティブ MP4 プレイヤーの Range 要求に必要な同一オリジンの Cookie を発行する。 """
+    if job.clip.state != 'Completed':
+        raise HTTPException(status.HTTP_409_CONFLICT, 'ClipNotReady')
+    response.headers['Cache-Control'] = 'private, no-store'
+    response.set_cookie(
+        PLAYBACK_COOKIE, job.issuePlaybackToken(),
+        path=f'/api/videos/{job.clip.video_id}/clips/{job.clip.id}/playback',
+        secure=True, httponly=True, samesite='strict',
+    )
+
+
+@router.api_route(
+    '/{video_id}/clips/{clip_id}/playback', methods=['GET', 'HEAD'],
+    response_class=DisconnectAwareFileResponse, summary='切り抜きの MP4 再生 API',
+)
+async def VideoClipPlaybackAPI(video_id: Annotated[int, Path()], clip_id: Annotated[str, Path()], request: Request):
+    """ 完成済み MP4 を再エンコードせず配信する。 """
+    job = VIDEO_CLIP_JOBS.jobs.get(clip_id)
+    token = request.cookies.get(PLAYBACK_COOKIE, '')
+    if (job is None or job.clip.video_id != video_id or not job.acceptsPlaybackToken(token)
+            or not await User.filter(id=job.owner_id).exists() or not job.acceptsPlaybackToken(token)):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, 'ClipNotFound')
+    return CreateClipMediaResponse(job, 'inline')
+
+
 @router.get(
     '/{video_id}/clips/{clip_id}/download',
     response_class=DisconnectAwareFileResponse,
@@ -1034,10 +1073,14 @@ async def VideoClipDownloadAPI(
             or not await User.filter(id=job.owner_id).exists() or not job.acceptsDownloadToken(token)):
         raise HTTPException(status.HTTP_404_NOT_FOUND, 'ClipNotFound')
 
-    # ダウンロード中は Windows でも有効期限処理と削除からファイルを保護する
+    return CreateClipMediaResponse(job, 'attachment')
+
+
+def CreateClipMediaResponse(job: VideoClipJob, disposition: Literal['attachment', 'inline']) -> DisconnectAwareFileResponse:
+    """ 配信中は Windows でも有効期限処理と削除からファイルを保護する。 """
+
     class ClipFileResponse(DisconnectAwareFileResponse):
         async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-            assert job is not None
             try:
                 await super().__call__(scope, receive, send)
             finally:
@@ -1047,6 +1090,7 @@ async def VideoClipDownloadAPI(
     return ClipFileResponse(
         path=job.path,
         filename=job.clip.filename,
+        content_disposition_type=disposition,
         media_type='video/mp4',
         headers={'Cache-Control': 'private, no-store'},
     )
