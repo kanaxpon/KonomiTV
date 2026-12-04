@@ -301,7 +301,7 @@ onBeforeUnmount(() => {
     }
 
     &__sort {
-        flex: 0 1 165px;
+        flex: 0 1 192px;
         min-width: 128px;
     }
 
