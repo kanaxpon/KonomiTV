@@ -6,6 +6,7 @@ import secrets
 import shutil
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from fractions import Fraction
 from pathlib import Path
 from uuid import uuid4
 
@@ -40,6 +41,8 @@ class StoredVideoClip(BaseModel):
 class VideoClipJob:
     clip: VideoClip
     owner_id: int
+    frame_start: tuple[int, Fraction] | None = None
+    frame_end: tuple[int, Fraction] | None = None
     task: asyncio.Task[None] | None = None
     started: bool = False
     readers: int = 0
@@ -170,6 +173,8 @@ class VideoClipJobs:
         source: anyio.Path,
         owner_id: int,
         request: VideoClipCreateRequest,
+        frame_start: tuple[int, Fraction] | None = None,
+        frame_end: tuple[int, Fraction] | None = None,
     ) -> VideoClipJob:
         """
         Args:
@@ -200,7 +205,7 @@ class VideoClipJobs:
                 filename=FormatClipFilename(program, request),
                 program_title=program.title,
             )
-            job = VideoClipJob(clip, owner_id)
+            job = VideoClipJob(clip, owner_id, frame_start, frame_end)
             self.jobs[clip.id] = job
             job.task = asyncio.create_task(self.run(job, program, source))
             return job
@@ -259,7 +264,7 @@ class VideoClipJobs:
                 raise asyncio.CancelledError
             if await source.resolve(strict=True) != source or not await source.is_file():
                 raise VideoClipEncodingError('InputUnavailable')
-            task = VideoClipEncodingTask(program, Path(source), Path(temporary), job.clip)
+            task = VideoClipEncodingTask(program, Path(source), Path(temporary), job.clip, job.frame_start, job.frame_end)
             async with asyncio.timeout(max(180, (job.clip.end_position_ms - job.clip.start_position_ms) / 100)):
                 await task.run()
             # 非同期ファイル移動とキャンセルが重なった場合も、finally で未公開の成果物を回収する

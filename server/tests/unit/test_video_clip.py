@@ -7,13 +7,19 @@ from typing import Literal
 from unittest.mock import Mock
 from uuid import uuid4
 
+import anyio
 import pytest
 
 from app.constants import LIBRARY_PATH
 from app.models.RecordedProgram import RecordedProgram
 from app.schemas import VideoClip, VideoClipCreateRequest
 from app.streams import VideoClipJobs
-from app.streams.VideoClipEncodingTask import ClipMediaInfo, VideoClipEncodingTask
+from app.streams.VideoClipEncodingTask import (
+    ClipMediaInfo,
+    VideoClipEncodingError,
+    VideoClipEncodingTask,
+)
+from app.streams.VideoClipFrames import GetClipFrames, ResolveClipFrame
 
 
 @pytest.mark.parametrize(('container_format', 'dual_mono', 'empty_audio_pid'), [
@@ -105,6 +111,30 @@ async def test_clip_preserves_requested_frames_and_audio(
         assert audio[0] != audio[1]
     assert all(frames[offset + 1] > 100 and frames[offset] < 12 and frames[offset + 2] < 12
                for offset in range(0, len(frames), 3))
+
+
+    if container_format == 'MPEG-4':
+        # 同じフレームを両端に指定すると、そのフレームを1枚だけ出力する。
+        program.id = 1
+        program.recorded_video.duration = 36
+        path = anyio.Path(source)
+        window = await GetClipFrames(program, path, 1, 14240)
+        chosen = next(frame for frame in window if frame.position_ms == 14240)
+        assert chosen.end_ms == 14280
+        assert await GetClipFrames(program, path, 1, 14240) == window
+        with pytest.raises(VideoClipEncodingError, match='FrameReferenceExpired'):
+            await ResolveClipFrame(chosen.reference, program, path, 2, 14240, False)
+        frame_start = await ResolveClipFrame(chosen.reference, program, path, 1, 14240, False)
+        frame_end = await ResolveClipFrame(chosen.reference, program, path, 1, 14280, True)
+        exact = clip.model_copy(update={'start_position_ms': 14240, 'end_position_ms': 14280})
+        single = tmp_path / 'single.part'
+        await VideoClipEncodingTask(program, source, single, exact, frame_start, frame_end).run()
+        output = await asyncio.to_thread(subprocess.check_output, [
+            LIBRARY_PATH['FFmpeg'], '-v', 'error', '-threads', '1', '-i', str(single), '-map', '0:v:0',
+            '-vf', 'crop=2:2:30:30', '-pix_fmt', 'rgb24', '-f', 'rawvideo', '-',
+        ])
+        assert len(output) == 12
+        assert all(output[i + 1] > 100 and output[i] < 12 and output[i + 2] < 12 for i in range(0, len(output), 3))
 
 
 def test_clip_download_name_and_token() -> None:

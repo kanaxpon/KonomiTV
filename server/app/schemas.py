@@ -285,10 +285,23 @@ class VideoClipsDeleteResult(BaseModel):
     unavailable_ids: list[str]
 
 
+class VideoClipFrame(BaseModel):
+    reference: str
+    pts: str
+    next_pts: str | None
+    position_ms: int
+    end_ms: int | None
+    image: str
+    first: bool = False
+    last: bool = False
+
+
 class VideoClipCreateRequest(BaseModel):
     start_position_ms: Annotated[int, Field(strict=True, ge=0)]
     end_position_ms: Annotated[int, Field(strict=True, gt=0)]
     quality: VideoClipQuality = 'Standard'
+    start_frame: Annotated[str, StringConstraints(pattern=r'^[0-9a-f]{32}$')] | None = None
+    end_frame: Annotated[str, StringConstraints(pattern=r'^[0-9a-f]{32}$')] | None = None
     filename: Annotated[str, StringConstraints(max_length=240)] | None = None
 
 

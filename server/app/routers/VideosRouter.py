@@ -39,6 +39,7 @@ from app.models.RecordedProgram import RecordedProgram
 from app.models.User import User
 from app.routers.UsersRouter import GetCurrentAdminUser, GetCurrentUser
 from app.streams.VideoClipEncodingTask import VideoClipEncodingError
+from app.streams.VideoClipFrames import GetClipFrames, ResolveClipFrame
 from app.streams.VideoClipJobs import (
     DOWNLOAD_COOKIE,
     DOWNLOAD_SECONDS,
@@ -891,6 +892,59 @@ async def VideoClipsAPI(
     ]
 
 
+async def ResolveClipSource(recorded_program: RecordedProgram) -> anyio.Path:
+    """ 切り抜きに使う元録画を許可されたルート内で解決する。 """
+
+    # 解決した実ファイルを使い、録画フォルダ外に向いたシンボリックリンクを対象から外す
+    try:
+        source = await anyio.Path(recorded_program.recorded_video.file_path).resolve(strict=True)
+        if not await source.is_file():
+            raise FileNotFoundError(source)
+        for folder in Config().video.recorded_folders:
+            root = await anyio.Path(folder).resolve()
+            if source.is_relative_to(root):
+                break
+        else:
+            raise FileNotFoundError(source)
+    except OSError as error:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, 'RecordingUnavailable') from error
+
+    return source
+
+
+@router.get('/{video_id}/clips/frames', response_model=list[schemas.VideoClipFrame], summary='切り抜きの前後フレーム API')
+async def VideoClipFramesAPI(
+    request: Request,
+    response: Response,
+    current_user: Annotated[User, Depends(GetCurrentUser)],
+    recorded_program: Annotated[RecordedProgram, Depends(GetRecordedProgram)],
+    position_ms: Annotated[int, Query(ge=0)],
+):
+    """ 実録画の指定位置付近のフレームを、短時間だけデコードして返す。 """
+
+    video = recorded_program.recorded_video
+    if video.status != 'Recorded' or position_ms > round(video.duration * 1000):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, 'InvalidClipRangeOrRecordingStatus')
+    source = await ResolveClipSource(recorded_program)
+    task = asyncio.create_task(GetClipFrames(recorded_program, source, current_user.id, position_ms))
+    try:
+        while not task.done():
+            if await request.is_disconnected():
+                raise HTTPException(499, 'ClientDisconnected')
+            await asyncio.wait({task}, timeout=0.1)
+        response.headers['Cache-Control'] = 'private, no-store'
+        return task.result()
+    except VideoClipEncodingError as error:
+        code = status.HTTP_429_TOO_MANY_REQUESTS if str(error) == 'FrameDecoderBusy' else status.HTTP_422_UNPROCESSABLE_CONTENT
+        raise HTTPException(code, str(error)) from error
+    except (TimeoutError, ValueError, OSError, ExceptionGroup) as error:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, 'FrameTimelineUnavailable') from error
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+
 @router.post('/{video_id}/clips', status_code=202, response_model=schemas.VideoClip, summary='録画番組の切り抜き作成 API')
 async def VideoClipCreateAPI(
     current_user: Annotated[User, Depends(GetCurrentUser)],
@@ -906,24 +960,17 @@ async def VideoClipCreateAPI(
     ):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, 'InvalidClipRangeOrRecordingStatus')
 
-    # 解決した実ファイルを使い、録画フォルダ外に向いたシンボリックリンクを対象から外す
+    source = await ResolveClipSource(recorded_program)
     try:
-        source = await anyio.Path(video.file_path).resolve(strict=True)
-        if not await source.is_file():
-            raise FileNotFoundError(source)
-        for folder in Config().video.recorded_folders:
-            root = await anyio.Path(folder).resolve()
-            if source.is_relative_to(root):
-                break
-        else:
-            raise FileNotFoundError(source)
-    except OSError as error:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, 'RecordingUnavailable') from error
-
-    try:
-        job = await VIDEO_CLIP_JOBS.submit(recorded_program, source, current_user.id, request)
+        start_frame = await ResolveClipFrame(request.start_frame, recorded_program, source, current_user.id, request.start_position_ms, False)
+        end_frame = await ResolveClipFrame(request.end_frame, recorded_program, source, current_user.id, request.end_position_ms, True)
+        if start_frame is not None and end_frame is not None and start_frame[1] != end_frame[1]:
+            raise VideoClipEncodingError('FrameReferenceExpired')
+        job = await VIDEO_CLIP_JOBS.submit(recorded_program, source, current_user.id, request, start_frame, end_frame)
     except VideoClipEncodingError as error:
         error_code = str(error)
+        if error_code == 'FrameReferenceExpired':
+            raise HTTPException(status.HTTP_409_CONFLICT, error_code) from error
         status_code = status.HTTP_429_TOO_MANY_REQUESTS if error_code == 'Busy' else status.HTTP_507_INSUFFICIENT_STORAGE
         raise HTTPException(status_code, error_code) from error
     return job.clip
