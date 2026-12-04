@@ -1,6 +1,6 @@
 <template>
     <v-dialog v-model="isShown" max-width="720" scrollable>
-        <v-card @keydown.space.stop>
+        <v-card @keydown="stopPlayerShortcut">
             <v-card-title class="d-flex justify-center pt-6 font-weight-bold">
                 録画を切り抜く
             </v-card-title>
@@ -15,40 +15,44 @@
                             disableremoteplayback preload="none" aria-label="範囲プレビュー"
                             @playing="onPreviewPlaying" @waiting="onPreviewWaiting" @pause="onPreviewPause"
                             @timeupdate="updateRangePosition" @ended="pauseRangePreview" @error="onPreviewError"></video>
-                        <img v-if="currentFrame !== null" class="clip-preview__frame"
-                            :src="`data:image/jpeg;base64,${currentFrame.image}`" alt="現在の切り抜きフレーム">
-                        <span v-if="!hasPreviewFrame && currentFrame === null && !isPreviewVisible" class="clip-preview__placeholder text-caption text-text-darken-1">映像を読み込んでいます…</span>
+                        <img v-if="displayedFrame !== null && !isPreviewVisible" class="clip-preview__frame"
+                            :src="`data:image/jpeg;base64,${displayedFrame.image}`" alt="現在の切り抜きフレーム">
+                        <div v-if="showPreviewLoading || previewError" class="clip-preview__overlay" role="status">
+                            <v-progress-circular v-if="showPreviewLoading" indeterminate color="white" size="24" width="2" />
+                            <span class="text-caption text-white">
+                                {{showPreviewLoading ? '映像を取得中…' : '映像を取得できませんでした。'}}
+                            </span>
+                        </div>
                     </div>
-                    <div class="text-center text-body-2 mt-2 clip-editor__times">
-                        再生位置 {{VideoClips.formatPosition(playheadMs)}}
+                    <div class="clip-editor__controls">
+                        <div class="text-center text-body-2 mt-2 clip-editor__times">
+                            再生位置 {{VideoClips.formatPosition(playheadMs)}}
+                        </div>
+                        <div class="d-flex justify-center align-center mx-auto mb-2 clip-editor__playback" role="group" aria-label="プレビュー操作"
+                            @keydown="onFrameKeydown">
+                            <v-btn variant="text" color="text" height="44" class="px-2" aria-label="前のフレーム"
+                                :disabled="currentFrame?.first === true || (currentFrame === null && playheadMs === 0)"
+                                @click="stepFrame(-1)">
+                                <Icon icon="fluent:chevron-left-16-regular" width="18px" />
+                                <span class="ml-1">−1コマ</span>
+                            </v-btn>
+                            <v-btn variant="text" color="text" height="44" class="px-2" :disabled="range === null && !previewPlaying"
+                                @click="preview">
+                                <Icon :icon="previewPlaying ? 'fluent:pause-16-regular' : 'fluent:play-16-regular'" width="18px" />
+                                <span class="ml-1">{{previewPlaying ? '一時停止' : '範囲を再生'}}</span>
+                            </v-btn>
+                            <v-btn variant="text" color="text" height="44" class="px-2" aria-label="次のフレーム"
+                                :disabled="currentFrame?.last === true || (currentFrame === null && playheadMs >= durationMs)"
+                                @click="stepFrame(1)">
+                                <Icon icon="fluent:chevron-right-16-regular" width="18px" />
+                                <span class="ml-1">＋1コマ</span>
+                            </v-btn>
+                        </div>
+                        <VideoClipTimeline ref="timeline" v-model:selection="timelineRange" v-model:playhead="playheadMs"
+                            :duration-ms="durationMs" :sprite-url="spriteUrl" :tile="program.recorded_video.thumbnail_info?.tile ?? null"
+                            :format-position="VideoClips.formatPosition" @update:selection="setTimelineRange"
+                            @interact="pauseRangePreview()" @seek="seekPosition" />
                     </div>
-                    <div class="d-flex flex-wrap justify-center align-center mb-2" role="group" aria-label="プレビュー操作"
-                        @keydown="onFrameKeydown">
-                        <v-btn variant="text" color="text" height="44" class="px-2" aria-label="前のフレーム"
-                            :disabled="currentFrame?.first === true || (currentFrame === null && playheadMs === 0)"
-                            @click="stepFrame(-1)">
-                            <Icon icon="fluent:chevron-left-16-regular" width="18px" />
-                            <span class="ml-1">−1コマ</span>
-                        </v-btn>
-                        <v-btn variant="text" color="text" height="44" class="px-2" :disabled="range === null && !previewPlaying"
-                            @click="preview">
-                            <Icon :icon="previewPlaying ? 'fluent:pause-16-regular' : 'fluent:play-16-regular'" width="18px" />
-                            <span class="ml-1">{{previewPlaying ? '一時停止' : '範囲を再生'}}</span>
-                        </v-btn>
-                        <v-btn variant="text" color="text" height="44" class="px-2" aria-label="次のフレーム"
-                            :disabled="currentFrame?.last === true || (currentFrame === null && playheadMs >= durationMs)"
-                            @click="stepFrame(1)">
-                            <Icon icon="fluent:chevron-right-16-regular" width="18px" />
-                            <span class="ml-1">＋1コマ</span>
-                        </v-btn>
-                    </div>
-                    <div v-if="isFindingFrame || isPreviewLoading" class="text-center text-caption mb-2" role="status">
-                        映像を取得中…
-                    </div>
-                    <VideoClipTimeline ref="timeline" v-model:selection="timelineRange" v-model:playhead="playheadMs"
-                        :duration-ms="durationMs" :sprite-url="spriteUrl" :tile="program.recorded_video.thumbnail_info?.tile ?? null"
-                        :format-position="VideoClips.formatPosition" @update:selection="setTimelineRange"
-                        @interact="pauseRangePreview()" @seek="seekPosition" />
                 </v-sheet>
                 <v-row dense>
                     <v-col v-for="boundary in boundaries" :key="boundary.label" cols="12" sm="6">
@@ -149,7 +153,7 @@
 <script setup lang="ts">
 
 import Hls from 'hls.js';
-import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 
 import VideoClipSaveDialog from '@/components/Videos/Dialogs/VideoClipSaveDialog.vue';
 import VideoClipTimeline from '@/components/Videos/Dialogs/VideoClipTimeline.vue';
@@ -166,10 +170,6 @@ const props = defineProps<{
     getPlaybackPosition: () => number | null;
     getPreviewVideo: () => HTMLVideoElement | null;
 }>();
-const emit = defineEmits<{
-    seek: [seconds: number];
-    suspendPlayback: [];
-}>();
 const isShown = defineModel<boolean>({required: true});
 const userStore = useUserStore();
 
@@ -181,10 +181,12 @@ const isPreviewLoading = ref(false);
 const previewPlaying = ref(false);
 let previewHls: Hls | null = null;
 let previewKeepAlive: number | undefined;
+let previewKeepAliveRequest: AbortController | null = null;
 let previewEnd = 0;
 let previewAnimation = 0;
 let previewRun = 0;
-const hasPreviewFrame = ref(false);
+const showPreviewLoading = ref(false);
+const previewError = ref(false);
 const playheadMs = ref(0);
 const timelineRange = ref<[number, number]>([0, 0]);
 const spriteUrl = computed(() => Videos.getThumbnailTileURL(props.program.id));
@@ -192,7 +194,17 @@ const startText = ref('');
 const endText = ref('');
 const boundaries = [{label: '開始位置', text: startText, end: false}, {label: '終了位置', text: endText, end: true}];
 const currentFrame = shallowRef<IVideoClipFrame | null>(null);
+const displayedFrame = shallowRef<IVideoClipFrame | null>(null);
 const isFindingFrame = ref(false);
+watch(() => isFindingFrame.value || isPreviewLoading.value, (loading, _, onCleanup) => {
+    if (!loading) {
+        showPreviewLoading.value = false;
+        return;
+    }
+    // キャッシュ済みのコマ送りや短い取得では、表示を点滅させない
+    const timer = window.setTimeout(() => { showPreviewLoading.value = true; }, 150);
+    onCleanup(() => window.clearTimeout(timer));
+});
 let frameWindow: IVideoClipFrame[] = [];
 let frameRequest: AbortController | null = null;
 let queuedSteps = 0;
@@ -261,11 +273,9 @@ function setTimelineRange([start, end]: [number, number]) {
 
 function resetRange() {
     pauseRangePreview();
-    isPreviewVisible.value = false;
-    clearFramePreview();
     startFrame.value = undefined;
     endFrame.value = undefined;
-    const current = Math.round((props.getPlaybackPosition() ?? 0) * 1000);
+    const current = playheadMs.value;
     const start = Math.max(0, Math.min(current, durationMs.value - 30000));
     setTimelineRange([start, Math.min(start + 30000, durationMs.value)]);
     timeline.value?.center(start);
@@ -278,14 +288,8 @@ function setCurrentPosition(end: boolean) {
         return;
     }
     const target = end ? endText : startText;
-    const position = currentFrame.value !== null || isPreviewVisible.value
-        ? playheadMs.value / 1000 : props.getPlaybackPosition();
-    if (position === null) {
-        Message.warning('映像の読み込み後に現在位置を指定してください。');
-        return;
-    }
     clearBoundaryFrame(end);
-    target.value = VideoClips.formatPosition(Math.max(0, Math.min(durationMs.value, Math.round(position * 1000))));
+    target.value = VideoClips.formatPosition(playheadMs.value);
 }
 
 function seek(text: string) {
@@ -294,12 +298,10 @@ function seek(text: string) {
 }
 
 function seekPosition(ms: number) {
-    pauseRangePreview();
-    isPreviewVisible.value = false;
     clearFramePreview();
     playheadMs.value = ms;
     timeline.value?.center(ms);
-    emit('seek', ms / 1000);
+    void stepFrame(0);
 }
 
 function clearBoundaryFrame(end: boolean) {
@@ -328,6 +330,11 @@ function setFrameBoundary(end: boolean) {
     }
 }
 
+function stopPlayerShortcut(event: KeyboardEvent) {
+    // Esc は Vuetify のダイアログ操作に任せ、編集操作は背後のプレイヤーに渡さない
+    if (event.key !== 'Escape') event.stopPropagation();
+}
+
 function onFrameKeydown(event: KeyboardEvent) {
     if (event.isComposing || event.keyCode === 229 || event.defaultPrevented ||
         event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
@@ -337,20 +344,21 @@ function onFrameKeydown(event: KeyboardEvent) {
     void stepFrame(event.key === 'ArrowLeft' ? -1 : 1);
 }
 
-async function stepFrame(direction: -1 | 1) {
+async function stepFrame(direction: -1 | 0 | 1) {
     pauseRangePreview();
-    emit('suspendPlayback');
+    previewError.value = false;
+    let seeking = direction === 0;
     queuedSteps = Math.max(-12, Math.min(12, queuedSteps + direction));
     if (frameRequest !== null) return;
     const controller = new AbortController();
     frameRequest = controller;
     try {
-        while (queuedSteps !== 0 && !controller.signal.aborted) {
+        while ((seeking || queuedSteps !== 0) && !controller.signal.aborted) {
             const current = currentFrame.value;
             const index = current === null ? -1 : frameWindow.findIndex((frame) => frame.pts === current.pts);
             let next = index < 0 ? undefined : frameWindow[index + Math.sign(queuedSteps)];
             if (next === undefined) {
-                if (queuedSteps < 0 ? current?.first : current?.last) break;
+                if (!seeking && (queuedSteps < 0 ? current?.first : current?.last)) break;
                 isFindingFrame.value = true;
                 const anchor = current?.position_ms ?? playheadMs.value;
                 const frames = await VideoClips.getFrames(props.program.id, anchor, controller.signal);
@@ -360,17 +368,26 @@ async function stepFrame(direction: -1 | 1) {
                     ? frames.findLastIndex((frame) => frame.position_ms <= anchor)
                     : frames.findIndex((frame) => frame.pts === current.pts);
                 if (current !== null && nearest === -1) throw new Error('同じ映像のフレームを確認できませんでした。');
-                if (queuedSteps === 0) break;
-                next = frames[nearest + Math.sign(queuedSteps)] ?? (current === null ? frames[Math.max(0, nearest)] : undefined);
-                if (next === undefined) break;
+                if (!seeking && queuedSteps === 0) break;
+                next = frames[nearest + (seeking ? 0 : Math.sign(queuedSteps))] ?? (current === null ? frames[Math.max(0, nearest)] : undefined);
+                if (next === undefined) {
+                    if (seeking) throw new Error('この位置のフレームを取得できませんでした。');
+                    break;
+                }
             }
-            queuedSteps -= Math.sign(queuedSteps);
+            if (!seeking) queuedSteps -= Math.sign(queuedSteps);
+            seeking = false;
             currentFrame.value = next;
+            displayedFrame.value = next;
+            isPreviewVisible.value = false;
             playheadMs.value = next.position_ms;
             timeline.value?.center(playheadMs.value);
         }
     } catch (error) {
-        if (!controller.signal.aborted) showError(error, 'この位置のフレームを取得できませんでした。');
+        if (!controller.signal.aborted) {
+            previewError.value = true;
+            showError(error, 'この位置のフレームを取得できませんでした。');
+        }
     } finally {
         if (frameRequest === controller) {
             frameRequest = null;
@@ -388,6 +405,8 @@ function pauseRangePreview() {
     rangeVideo.value?.pause();
     previewHls?.stopLoad();
     window.clearInterval(previewKeepAlive);
+    previewKeepAliveRequest?.abort();
+    previewKeepAliveRequest = null;
     cancelAnimationFrame(previewAnimation);
 }
 
@@ -416,6 +435,7 @@ function onPreviewPlaying() {
     isPreviewVisible.value = true;
     isPreviewLoading.value = false;
     clearFramePreview();
+    displayedFrame.value = null;
     const tick = () => {
         updateRangePosition();
         if (previewPlaying.value) previewAnimation = requestAnimationFrame(tick);
@@ -435,7 +455,9 @@ function onPreviewWaiting() {
 
 function onPreviewError() {
     if (!previewPlaying.value) return;
+    if (isPreviewVisible.value) copyPreviewImage(rangeVideo.value);
     disposeRangePreview();
+    previewError.value = true;
     Message.error('範囲プレビューを再生できませんでした。');
 }
 
@@ -446,14 +468,16 @@ function preview() {
     }
     const video = rangeVideo.value;
     if (range.value === null || video === null) return;
-    emit('suspendPlayback');
+    previewError.value = false;
     frameRequest?.abort();
     const [start, end] = range.value.map((ms) => ms / 1000);
     // 同じ番号のセグメントでも、別のキーフレームからエンコードを開始すると音声・映像の先頭 PTS が異なる。
     // 再生を続けるために取得が必要なら、以前の MediaSource に別の時刻基準のデータを追加せず、新しいセッションを使う。
     const fullyBuffered = previewHls !== null && Array.from({length: video.buffered.length}, (_, index) => index)
         .some((index) => video.buffered.start(index) <= start && end <= video.buffered.end(index));
+    if (isPreviewVisible.value) copyPreviewImage(video);
     if (!fullyBuffered) disposeRangePreview();
+    isPreviewVisible.value = false;
     previewEnd = end;
     previewPlaying.value = true;
     isPreviewLoading.value = true;
@@ -484,46 +508,48 @@ function startRangeStream(video: HTMLVideoElement, start: number) {
     } else {
         video.src = `${url}#t=${start}`;
     }
-    previewKeepAlive = window.setInterval(() => { void APIClient.put(`${path}/keep-alive?${query}`); }, 5000);
+    const controller = new AbortController();
+    previewKeepAliveRequest = controller;
+    previewKeepAlive = window.setInterval(() => {
+        void APIClient.put(`${path}/keep-alive?${query}`, undefined, {signal: controller.signal});
+    }, 5000);
 }
 
-// プレビュー再生を始めるまでは、既存プレイヤーがデコード済みの映像を表示する
-watch(isShown, (shown, _, onCleanup) => {
+function copyPreviewImage(video: HTMLVideoElement | null): boolean {
+    const canvas = previewCanvas.value;
+    if (video === null || canvas === null || video.readyState < 2 || video.videoWidth === 0 || video.seeking) return false;
+    const context = canvas.getContext('2d');
+    if (context === null) return false;
+    const scale = Math.min(canvas.width / video.videoWidth, canvas.height / video.videoHeight);
+    const width = scale * video.videoWidth;
+    const height = scale * video.videoHeight;
+    context.clearRect(0, 0, canvas.width, canvas.height);
+    context.drawImage(video, (canvas.width - width) / 2, (canvas.height - height) / 2, width, height);
+    return true;
+}
+
+// 通常プレイヤーの映像と時刻を編集開始時に一度だけ参照する
+watch(isShown, async (shown, _, onCleanup) => {
     if (!shown) {
         showCompletedClips.value = false;
         return;
     }
-    hasPreviewFrame.value = false;
-    playheadMs.value = Math.max(0, Math.min(durationMs.value, Math.round((props.getPlaybackPosition() ?? 0) * 1000)));
-    let frame: number;
-    let lastVideo: HTMLVideoElement | null = null;
-    let lastTime = -1;
-    const draw = () => {
-        const video = props.getPreviewVideo();
-        const canvas = previewCanvas.value;
-        if (video !== null && canvas !== null && video.readyState >= 2 && !video.seeking) {
-            if (video !== lastVideo || video.currentTime !== lastTime) {
-                const context = canvas.getContext('2d');
-                const scale = Math.min(canvas.width / video.videoWidth, canvas.height / video.videoHeight);
-                if (context !== null && Number.isFinite(scale)) {
-                    const width = scale * video.videoWidth;
-                    const height = scale * video.videoHeight;
-                    context.clearRect(0, 0, canvas.width, canvas.height);
-                    context.drawImage(video, (canvas.width - width) / 2, (canvas.height - height) / 2, width, height);
-                    hasPreviewFrame.value = true;
-                }
-                lastVideo = video;
-                lastTime = video.currentTime;
-            }
-        }
-        frame = requestAnimationFrame(draw);
-    };
-    frame = requestAnimationFrame(draw);
+    const openingPosition = props.getPlaybackPosition();
+    playheadMs.value = Math.max(0, Math.min(durationMs.value, Math.round((openingPosition ?? 0) * 1000)));
+    previewError.value = false;
+    let closed = false;
     onCleanup(() => {
-        cancelAnimationFrame(frame);
+        closed = true;
         clearFramePreview();
+        displayedFrame.value = null;
         disposeRangePreview();
+        const canvas = previewCanvas.value;
+        canvas?.getContext('2d')?.clearRect(0, 0, canvas.width, canvas.height);
     });
+    await nextTick();
+    if (!closed && !copyPreviewImage(props.getPreviewVideo()) && frameRequest === null && !previewPlaying.value) {
+        void stepFrame(0);
+    }
 });
 
 function isCurrentAccount(token: string | null): boolean {
@@ -596,7 +622,6 @@ async function startClip() {
     const token = Utils.getAccessToken();
     const [start, end] = range.value;
     pauseRangePreview();
-    emit('suspendPlayback');
     isStarting.value = true;
     try {
         const clip = await VideoClips.create(props.program.id, {
@@ -653,6 +678,23 @@ async function cancelClip(clip: IVideoClip) {
         gap: 12px;
     }
 
+    &__controls {
+        min-width: 0;
+    }
+
+    &__playback {
+        width: min(100%, 280px);
+
+        .v-btn {
+            flex: 1 1 0;
+            min-width: 0;
+        }
+
+        .v-btn:nth-child(2) {
+            flex-grow: 1.5;
+        }
+    }
+
     &__times {
         font-variant-numeric: tabular-nums;
     }
@@ -687,11 +729,15 @@ async function cancelClip(clip: IVideoClip) {
         background: #000;
     }
 
-    &__placeholder {
+    &__overlay {
         position: absolute;
         inset: 0;
         display: grid;
-        place-items: center;
+        place-content: center;
+        justify-items: center;
+        gap: 4px;
+        background: rgb(0 0 0 / 55%);
+        pointer-events: none;
     }
 }
 
