@@ -134,11 +134,13 @@ class VideoStream:
             instance.recorded_program = recorded_program
             instance.quality = quality
             instance.encoding_options = encoding_options
+            instance.is_clip_preview = quality == '360p' and session_id.startswith('clip-preview-')
 
             # HLS セグメントの基準長 (秒)
             ## 録画ファイルのフレームレートから算出し、プレイリスト生成とオンデマンド探索で共通利用する
             instance._segment_duration_seconds = VideoSegmentPlanner.computeSegmentDurationSeconds(
                 recorded_program.recorded_video.video_frame_rate,
+                target_seconds=2.0 if instance.is_clip_preview else 6.0,
             )
 
             # HLS セグメントを格納するリスト
@@ -148,7 +150,7 @@ class VideoStream:
             ## DB には JSON 配列のまま保存し、検索時だけ辞書化することで保存形式を増やさずに参照コストを下げる
             instance._segment_map_by_sequence = {
                 entry['sequence_index']: entry
-                for entry in recorded_program.recorded_video.segment_map
+                for entry in ([] if instance.is_clip_preview else recorded_program.recorded_video.segment_map)
             }
 
             # 入力ソース位置のオンデマンド解決で使うキャッシュ
@@ -241,6 +243,7 @@ class VideoStream:
         self.recorded_program: RecordedProgram
         self.quality: QUALITY_TYPES
         self.encoding_options: StreamEncodingOptions
+        self.is_clip_preview: bool
         self._segment_duration_seconds: float
         self._segments: list[VideoStreamSegment]
         self._segment_map_by_sequence: dict[int, SegmentMapEntry]
@@ -658,6 +661,11 @@ class VideoStream:
 
         if len(segment_map_entries) == 0:
             return
+        if self.is_clip_preview:
+            # 短いセグメントの番号は通常視聴と異なるので、このセッション内だけで使う
+            for entry in segment_map_entries:
+                self._segment_map_by_sequence.setdefault(entry['sequence_index'], entry)
+            return
 
         try:
             # セッション生成時に受け取った ORM インスタンスへ、保存後の最新 JSON を反映する
@@ -780,6 +788,7 @@ class VideoStream:
 
         # シーケンス番号に対応する HLS セグメントを取得する
         segment = self._segments[segment_sequence]
+        self._video_encoding_task.requestPreviewSegment(segment_sequence)
 
         # 当該セグメントのエンコードがまだ完了していない場合は、エンコードタスクを非同期で開始する
         while segment.encode_status == 'Pending':
@@ -861,6 +870,7 @@ class VideoStream:
                     # 新しいエンコードタスクのインスタンスを初期化
                     ## エンコードタスクは基本使い回せないので、再度新しく初期化する
                     self._video_encoding_task = VideoEncodingTask(self)
+                    self._video_encoding_task.requestPreviewSegment(segment_sequence)
 
                     # 新しいエンコードタスクを開始
                     self._video_encoding_task_ref = asyncio.create_task(self._video_encoding_task.run(encoding_start_sequence))

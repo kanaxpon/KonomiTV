@@ -85,6 +85,15 @@ class VideoEncodingTask:
         # エンコードタスクのリトライ回数のカウント
         self._retry_count: int = 0
 
+        # プレビューはクライアントが要求した位置から最大1セグメントだけ先読みする
+        self._preview_requested_sequence = -1
+        self._preview_segment_requested = asyncio.Event()
+
+    def requestPreviewSegment(self, sequence: int) -> None:
+        if self.video_stream.is_clip_preview and sequence > self._preview_requested_sequence:
+            self._preview_requested_sequence = sequence
+            self._preview_segment_requested.set()
+
 
     def buildFFmpegOptions(self,
         quality: QUALITY_TYPES,
@@ -103,6 +112,7 @@ class VideoEncodingTask:
 
         # オプションの入る配列
         options: list[str] = []
+        gop_seconds = 1 if self.video_stream.is_clip_preview else self.GOP_LENGTH_SECOND
 
         # 入力ストリームの解析時間
         analyzeduration = round(500000 + (self._retry_count * 500000))  # リトライ回数に応じて少し増やす
@@ -135,7 +145,8 @@ class VideoEncodingTask:
 
         ## ビットレートと品質
         options.append(f'-flags +cgop+global_header -vb {QUALITY[quality].video_bitrate} -maxrate {QUALITY[quality].video_bitrate_max}')
-        options.append('-preset veryfast -aspect 16:9 -pix_fmt:v yuv420p')
+        preset = 'superfast' if self.video_stream.is_clip_preview else 'veryfast'
+        options.append(f'-preset {preset} -aspect 16:9 -pix_fmt:v yuv420p')
         if QUALITY[quality].is_hevc is True:
             options.append('-profile:v main')
         else:
@@ -155,23 +166,23 @@ class VideoEncodingTask:
             ## インターレース解除 (60i → 60p (フレームレート: 60fps))
             if QUALITY[quality].is_60fps is True:
                 options.append(f'-vf yadif=mode=1:parity=-1:deint=1,scale={video_width}:{video_height}')
-                options.append(f'-r 60000/1001 -g {int(self.GOP_LENGTH_SECOND * 60)}')
+                options.append(f'-r 60000/1001 -g {int(gop_seconds * 60)}')
             ## インターレース解除 (60i → 30p (フレームレート: 30fps))
             else:
                 # 24fps モードでは、テレシネ由来の重複フレームを取り除いて 24/30p 混合 VFR で出力する
                 ## dejudder を併用すると、24fps 区間の PTS が 41.7ms 間隔に均されて本来の 24fps に近い時刻列になる
                 if self.video_stream.encoding_options.is_24fps_mode_enabled is True:
                     options.append(f'-vf pullup,dejudder,scale={video_width}:{video_height}')
-                    options.append(f'-fps_mode vfr -g {int(self.GOP_LENGTH_SECOND * 30)}')
+                    options.append(f'-fps_mode vfr -g {int(gop_seconds * 30)}')
                 else:
                     options.append(f'-vf yadif=mode=0:parity=-1:deint=1,scale={video_width}:{video_height}')
-                    options.append(f'-r 30000/1001 -g {int(self.GOP_LENGTH_SECOND * 30)}')
+                    options.append(f'-r 30000/1001 -g {int(gop_seconds * 30)}')
         ## プログレッシブ映像
         ## プログレッシブ映像の場合は 60fps 化する方法はないため、無視して入力ファイルと同じ fps でエンコードする
         elif self.video_stream.recorded_program.recorded_video.video_scan_type == 'Progressive':
             int_fps = math.ceil(self.video_stream.recorded_program.recorded_video.video_frame_rate)  # 29.97 -> 30
             options.append(f'-vf scale={video_width}:{video_height}')
-            options.append(f'-g {int(self.GOP_LENGTH_SECOND * int_fps)}')
+            options.append(f'-g {int(gop_seconds * int_fps)}')
 
         # 音声
         ## 音声が 5.1ch かどうかに関わらず、ステレオにダウンミックスする
@@ -211,6 +222,7 @@ class VideoEncodingTask:
 
         # オプションの入る配列
         options: list[str] = []
+        gop_seconds = 1 if self.video_stream.is_clip_preview else self.GOP_LENGTH_SECOND
 
         # 入力ストリームの解析時間
         input_probesize = round(1000 + (self._retry_count * 1000))  # リトライ回数に応じて少し増やす
@@ -303,7 +315,7 @@ class VideoEncodingTask:
 
         ## 品質
         if encoder_type == 'QSVEncC':
-            options.append('--quality balanced')
+            options.append('--quality fast' if self.video_stream.is_clip_preview else '--quality balanced')
         elif encoder_type == 'NVEncC':
             options.append('--preset default')
         elif encoder_type == 'VCEEncC':
@@ -341,7 +353,7 @@ class VideoEncodingTask:
                     options.append('--vpp-yadif mode=bob')
                 elif encoder_type == 'rkmppenc':
                     options.append('--vpp-deinterlace bob_i5')
-                options.append(f'--avsync vfr --gop-len {int(self.GOP_LENGTH_SECOND * 60)}')
+                options.append(f'--avsync vfr --gop-len {int(gop_seconds * 60)}')
             ## インターレース解除 (60i → 30p (フレームレート: 30fps))
             ## NVEncC の --vpp-deinterlace normal は GPU 機種次第では稀に解除漏れのジャギーが入るらしいので、代わりに --vpp-afs を使う
             ## NVIDIA GPU は当然ながら Intel の内蔵 GPU よりも性能が高いので、GPU フィルタを使ってもパフォーマンスに問題はないと判断
@@ -358,12 +370,12 @@ class VideoEncodingTask:
                         options.append('--vpp-afs preset=default,coeff_shift=0')
                     elif encoder_type == 'rkmppenc':
                         options.append('--vpp-deinterlace normal_i5')
-                options.append(f'--avsync vfr --gop-len {int(self.GOP_LENGTH_SECOND * 30)}')
+                options.append(f'--avsync vfr --gop-len {int(gop_seconds * 30)}')
         ## プログレッシブ映像
         ## プログレッシブ映像の場合は 60fps 化する方法はないため、無視して入力ファイルと同じ fps でエンコードする
         elif self.video_stream.recorded_program.recorded_video.video_scan_type == 'Progressive':
             int_fps = math.ceil(self.video_stream.recorded_program.recorded_video.video_frame_rate)  # 29.97 -> 30
-            options.append(f'--avsync vfr --gop-len {int(self.GOP_LENGTH_SECOND * int_fps)}')
+            options.append(f'--avsync vfr --gop-len {int(gop_seconds * int_fps)}')
 
         ## 指定された品質の解像度が 1440×1080 (1080p) かつ入力ストリームがフル HD (1920×1080) の場合のみ、
         ## 特別に縦解像度を 1920 に変更してフル HD (1920×1080) でエンコードする
@@ -1274,6 +1286,12 @@ class VideoEncodingTask:
                                     logging.info(f'{self.video_stream.log_prefix}[Segment {current_sequence}] Encoding...')
                                     current_segment = self.video_stream.segments[current_sequence]
                                     current_segment.encode_status = 'Encoding'
+                                    if self.video_stream.is_clip_preview:
+                                        while current_sequence > self._preview_requested_sequence + 1 and not self._is_cancelled:
+                                            self._preview_segment_requested.clear()
+                                            await self._preview_segment_requested.wait()
+                                        if self._is_cancelled:
+                                            break
                                     encoded_segment = bytearray()
                                     is_split_pending = False
                                     # セグメント切り替えのタイミングで、蓄積されたキーフレーム情報の保存を試みる
@@ -1580,6 +1598,7 @@ class VideoEncodingTask:
             ## この時点でまだ run() やエンコーダーが実行中であれば、run() やエンコーダーはこのフラグを見て自ら終了する
             ## できるだけ早い段階でフラグを立てておくことが重要
             self._is_cancelled = True
+            self._preview_segment_requested.set()
 
             # 本メソッド全体の所要時間を計測する
             ## 過去にイベントループ (メインスレッド) が固まる事象が起きていたため、ハング再発時にログから即座に検知できるよう残しておく

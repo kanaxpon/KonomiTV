@@ -16,23 +16,24 @@ class VideoSegmentPlanner:
 
 
     @staticmethod
-    def computeSegmentDurationSeconds(video_frame_rate: float) -> float:
+    def computeSegmentDurationSeconds(video_frame_rate: float, target_seconds: float = 6.0) -> float:
         """
-        録画のフレームレートから、約 6 秒に最も近い整数フレーム長を秒数へ変換する
+        録画のフレームレートから、目標秒数に最も近い整数フレーム長を求める
 
         Args:
             video_frame_rate (float): DB に保存されているフレームレート
+            target_seconds (float): 目標セグメント長
 
         Returns:
             float: HLS プレイリストへ記載する通常セグメント長
         """
 
-        # メタデータが壊れている録画でもプレイリスト生成を止めず、従来値の 6 秒で扱う
+        # メタデータが壊れている録画でもプレイリスト生成を止めず、指定された目標秒数で扱う
         if video_frame_rate <= 0:
-            return 6.0
+            return target_seconds
 
         frame_rate = VideoSegmentPlanner.__normalizeFrameRate(video_frame_rate)
-        segment_frame_count = round(float(frame_rate) * 6.0)
+        segment_frame_count = max(1, round(float(frame_rate) * target_seconds))
         return float(Fraction(segment_frame_count, 1) / frame_rate)
 
 
