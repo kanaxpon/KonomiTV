@@ -10,6 +10,12 @@
                         { name: 'ホーム', path: '/' },
                         { name: 'ビデオをみる', path: '/videos/', disabled: true },
                     ]" />
+                    <div class="d-flex justify-end mb-3">
+                        <v-btn to="/videos/clips/" variant="text" color="text">
+                            <Icon icon="fluent:filmstrip-16-regular" width="18px" />
+                            <span class="ml-1">切り抜き一覧</span>
+                        </v-btn>
+                    </div>
                     <RecordedProgramList
                         class="videos-home-container__recent-programs"
                         :class="{'videos-home-container__recent-programs--loading': recent_programs.length === 0 && is_loading}"

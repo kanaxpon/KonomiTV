@@ -92,6 +92,8 @@ class PlayerController {
 
     // ビデオ視聴: ビデオストリームのアクティブ状態を維持するために Keep-Alive API にリクエストを送るインターバルのキャンセルする関数
     private video_keep_alive_interval_timer_cancel: (() => void) | null = null;
+    // 切り抜きの書き出し時に、このプレイヤーの HLS 読み込みと生存維持を停止する
+    private is_clip_playback_suspended = false;
 
     // ビデオ視聴: 通信失敗時の保存版への切り替えが重複して走っているか
     private is_offline_fallback_in_progress = false;
@@ -1163,11 +1165,16 @@ class PlayerController {
         // 録画再生時のみ: UI コンポーネントから指定秒数へのシークを要求されたときのイベントハンドラーを登録する
         // コメントリストからコメントをクリックした際などに利用される
         if (this.playback_mode === 'Video') {
+            player_store.event_emitter.on('PauseClipPlayback', this.pauseClipPlayback);
             player_store.event_emitter.off('SeekRequest');  // SeekRequest イベントの全てのイベントハンドラーを削除
             player_store.event_emitter.on('SeekRequest', (event) => {
                 if (this.destroyed === true || this.player === null) return;
                 if (event.autoplay === false) {
                     this.player.pause();
+                }
+                if (this.is_clip_playback_suspended) {
+                    this.is_clip_playback_suspended = false;
+                    this.player.plugins.hls?.startLoad(event.playback_position);
                 }
                 this.player.seek(event.playback_position);
                 if (event.autoplay !== false) {
@@ -1337,6 +1344,16 @@ class PlayerController {
     }
 
 
+    /** この録画プレイヤーだけを一時停止し、再生用エンコードを既存のタイムアウトで回収する。 */
+    private readonly pauseClipPlayback = (): void => {
+        if (this.destroyed || this.destroying || this.player === null) return;
+        this.player.pause();
+        if (this.player.type === 'hls') {
+            this.is_clip_playback_suspended = true;
+            this.player.plugins.hls?.stopLoad();
+        }
+    };
+
     /**
      * DPlayer に動画再生系のイベントハンドラーを登録する
      * 特にライブ視聴ではここで適切に再生状態の管理 (再生可能かどうか、エラーが発生していないかなど) を行う必要がある
@@ -1362,6 +1379,8 @@ class PlayerController {
             }, 60 * 1000);
         }
 
+        this.is_clip_playback_suspended = false;
+
         // ビデオ視聴: ビデオストリームのアクティブ状態を維持するために 5 秒おきに Keep-Alive API にリクエストを送る
         // HLS プレイリストやセグメントのリクエストが行われたタイミングでも Keep-Alive が行われるが、
         // それだけではタイミング次第では十分ではないため、定期的に Keep-Alive を行う
@@ -1371,7 +1390,7 @@ class PlayerController {
                 // 画質切り替えでベース URL が変わることも想定し、あえて毎回 API URL を取得している
                 if (this.player === null) return;
                 // 維持リクエストはサーバー側に VideoStream セッションがある HLS 再生時だけ送る
-                if (this.player.type !== 'hls') return;
+                if (this.player.type !== 'hls' || this.is_clip_playback_suspended) return;
                 const api_quality = PlayerUtils.extractVideoAPIQualityFromDPlayer(this.player);
                 const session_id = PlayerUtils.extractSessionIdFromDPlayer(this.player);
                 await APIClient.put(`${Utils.api_base_url}/streams/video/${player_store.recorded_program.id}/${api_quality}/keep-alive?session_id=${session_id}`);
@@ -1382,6 +1401,10 @@ class PlayerController {
         // デバイスの通知バーからの制御など、ブラウザの画面以外から動画の再生/停止が行われる事もあるため必要
         const on_play_or_pause = () => {
             if (this.player === null) return;
+            if (this.is_clip_playback_suspended && !this.player.video.paused) {
+                this.is_clip_playback_suspended = false;
+                this.player.plugins.hls?.startLoad(this.player.video.currentTime);
+            }
             player_store.is_video_paused = this.player.video.paused;
             // 停止された場合、ロード中でなければ Progress Circular を非表示にする
             if (this.player.video.paused === true && player_store.is_loading === false) {
@@ -2482,6 +2505,7 @@ class PlayerController {
             return;
         }
         this.destroying = true;
+        player_store.event_emitter.off('PauseClipPlayback', this.pauseClipPlayback);
 
         // 非同期の終了処理を待つ間に視聴画面の DOM が外れるため、先に字幕と文字スーパーの描画を止める
         // aribb24.js がサイズ 0 の Canvas に字幕を再描画すると例外になる

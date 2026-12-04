@@ -17,6 +17,10 @@ export interface IVideoClip {
     encoder: 'FFmpeg' | 'QSV' | null;
     expires_at: string | null;
     error_code: string | null;
+    program_title: string;
+    completed_at: string | null;
+    duration_ms: number | null;
+    file_size: number | null;
 }
 
 export interface IVideoClipCreateRequest {
@@ -31,6 +35,48 @@ class VideoClips {
 
     static isProcessing(clip: IVideoClip): boolean {
         return clip.state === 'Running' || clip.state === 'Finalizing' || clip.state === 'Cancelling';
+    }
+
+    static async listLibrary(signal: AbortSignal): Promise<{clips: IVideoClip[]; total_size: number}> {
+        const response = await APIClient.get<{clips: IVideoClip[]; total_size: number}>('/videos/clips', {signal});
+        if (response.type === 'error') {
+            throw VideoClips.getError(response, '切り抜きの一覧を取得できませんでした。');
+        }
+        return response.data;
+    }
+
+    static async deleteCompleted(clipIds: string[]): Promise<{deleted_ids: string[]; unavailable_ids: string[]}> {
+        const response = await APIClient.delete<{deleted_ids: string[]; unavailable_ids: string[]}>('/videos/clips', {
+            data: {clip_ids: clipIds},
+        });
+        if (response.type === 'error') {
+            throw VideoClips.getError(response, '切り抜きを削除できませんでした。');
+        }
+        return response.data;
+    }
+
+    static formatPosition(milliseconds: number): string {
+        const hours = Math.floor(milliseconds / 3600000);
+        const minutes = Math.floor(milliseconds / 60000) % 60;
+        const seconds = Math.floor(milliseconds / 1000) % 60;
+        const decimal = milliseconds % 1000;
+        return `${hours}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}.${String(decimal).padStart(3, '0')}`;
+    }
+
+    static formatStatus(clip: IVideoClip): string {
+        switch (clip.state) {
+            case 'Running': return `MP4 に変換しています... ${Math.floor(VideoClips.progress(clip))}%`;
+            case 'Finalizing': return 'MP4 を確認しています...';
+            case 'Cancelling': return '変換をキャンセルしています...';
+            case 'Cancelled': return '変換をキャンセルしました。';
+            case 'Completed': return '保存できます。';
+            case 'Failed': return VideoClips.getFailureMessage(clip);
+        }
+    }
+
+    static progress(clip: IVideoClip): number {
+        const duration = clip.end_position_ms - clip.start_position_ms;
+        return Math.max(0, Math.min(100, clip.processed_ms / duration * 100));
     }
 
     static async list(videoId: number, signal: AbortSignal): Promise<IVideoClip[]> {
@@ -57,9 +103,9 @@ class VideoClips {
         return response.data;
     }
 
-    static async authorizeDownload(clip: IVideoClip): Promise<string> {
+    static async authorizeDownload(clip: IVideoClip, signal?: AbortSignal): Promise<string> {
         const path = `/videos/${clip.video_id}/clips/${clip.id}/download`;
-        const response = await APIClient.post<void>(path);
+        const response = await APIClient.post<void>(path, undefined, {signal});
         if (response.type === 'error') {
             throw VideoClips.getError(response, 'MP4 をダウンロードできませんでした。');
         }

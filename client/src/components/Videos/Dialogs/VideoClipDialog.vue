@@ -16,15 +16,15 @@
                     <div class="clip-editor__controls">
                         <VideoClipTimeline ref="timeline" v-model:selection="timelineRange" v-model:playhead="playheadMs"
                             :duration-ms="durationMs" :sprite-url="spriteUrl" :tile="program.recorded_video.thumbnail_info?.tile ?? null"
-                            :format-position="formatPosition" @update:selection="setTimelineRange"
+                            :format-position="VideoClips.formatPosition" @update:selection="setTimelineRange"
                             @interact="emit('pausePreview')" @seek="seekPosition" />
                         <div class="d-flex flex-wrap ga-2 text-caption clip-editor__times" aria-label="切り抜き範囲の時刻">
-                            <span>開始 {{formatPosition(timelineRange[0])}}</span>
-                            <span>終了 {{formatPosition(timelineRange[1])}}</span>
-                            <span v-if="range !== null">長さ {{formatPosition(range[1] - range[0])}}</span>
+                            <span>開始 {{VideoClips.formatPosition(timelineRange[0])}}</span>
+                            <span>終了 {{VideoClips.formatPosition(timelineRange[1])}}</span>
+                            <span v-if="range !== null">長さ {{VideoClips.formatPosition(range[1] - range[0])}}</span>
                         </div>
                         <div class="d-flex flex-wrap align-center mb-2">
-                            <span class="text-body-2 mr-auto">再生位置 {{formatPosition(playheadMs)}}</span>
+                            <span class="text-body-2 mr-auto">再生位置 {{VideoClips.formatPosition(playheadMs)}}</span>
                             <v-btn size="small" variant="text" color="text" :disabled="range === null && !previewPlaying"
                                 @click="preview">
                                 <Icon :icon="previewPlaying ? 'fluent:pause-16-regular' : 'fluent:play-16-regular'" width="16px" />
@@ -81,18 +81,17 @@
                             <div class="clip-job-details flex-grow-1">
                                 <div class="text-body-2">{{clip.filename}}</div>
                                 <div class="text-caption text-text-darken-1" aria-live="polite">
-                                    {{jobStatus(clip)}}
+                                    {{VideoClips.formatStatus(clip)}}
                                 </div>
                                 <v-progress-linear v-if="VideoClips.isProcessing(clip)" class="mt-1"
-                                    color="secondary" rounded :model-value="progress(clip)"
+                                    color="secondary" rounded :model-value="VideoClips.progress(clip)"
                                     :indeterminate="clip.state === 'Finalizing' || clip.state === 'Cancelling'"
-                                    :aria-label="`MP4 変換の進捗 ${Math.floor(progress(clip))}%`" />
+                                    :aria-label="`MP4 変換の進捗 ${Math.floor(VideoClips.progress(clip))}%`" />
                             </div>
                             <v-btn v-if="clip.state === 'Completed'" size="small" variant="text" color="secondary"
-                                :loading="pendingClipId === clip.id" :disabled="pendingClipId !== null"
-                                @click="downloadClip(clip)">
+                                @click="saveClip = clip">
                                 <Icon icon="fluent:arrow-download-16-filled" width="16px" />
-                                <span class="ml-1">ダウンロード</span>
+                                <span class="ml-1">保存方法を選ぶ</span>
                             </v-btn>
                             <v-btn v-else-if="clip.state === 'Running' || clip.state === 'Finalizing'"
                                 size="small" variant="text" color="text" :loading="pendingClipId === clip.id"
@@ -118,11 +117,13 @@
             </v-card-actions>
         </v-card>
     </v-dialog>
+    <VideoClipSaveDialog v-model="saveClip" heading="MP4 の書き出しが完了しました" show-library-link />
 </template>
 <script setup lang="ts">
 
 import { computed, onBeforeUnmount, ref, watch, type Ref } from 'vue';
 
+import VideoClipSaveDialog from '@/components/Videos/Dialogs/VideoClipSaveDialog.vue';
 import VideoClipTimeline from '@/components/Videos/Dialogs/VideoClipTimeline.vue';
 import Message from '@/message';
 import VideoClips, { type IVideoClip, type VideoClipQuality } from '@/services/VideoClips';
@@ -141,6 +142,7 @@ const emit = defineEmits<{
     seek: [seconds: number];
     preview: [startSeconds: number, endSeconds: number];
     pausePreview: [];
+    exportStart: [];
 }>();
 const isShown = defineModel<boolean>({required: true});
 const userStore = useUserStore();
@@ -162,6 +164,7 @@ const qualityItems: {title: string; value: VideoClipQuality}[] = [
 ];
 const filename = ref('');
 const clips = ref<IVideoClip[]>([]);
+const saveClip = ref<IVideoClip | null>(null);
 const isLoading = ref(true);
 const isStarting = ref(false);
 const pendingClipId = ref<string | null>(null);
@@ -183,17 +186,9 @@ const hasActiveClip = computed(() => clips.value.some(VideoClips.isProcessing));
 const defaultFilename = computed(() => {
     const selection = range.value;
     if (selection === null) return '';
-    return `${props.program.title}_${formatPosition(selection[0]).replaceAll(':', '-')}`
-        + `-${formatPosition(selection[1]).replaceAll(':', '-')}.mp4`;
+    return `${props.program.title}_${VideoClips.formatPosition(selection[0]).replaceAll(':', '-')}`
+        + `-${VideoClips.formatPosition(selection[1]).replaceAll(':', '-')}.mp4`;
 });
-
-function formatPosition(ms: number): string {
-    const hours = Math.floor(ms / 3600000);
-    const minutes = Math.floor(ms / 60000) % 60;
-    const seconds = Math.floor(ms / 1000) % 60;
-    const decimal = ms % 1000;
-    return `${hours}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}.${String(decimal).padStart(3, '0')}`;
-}
 
 function parsePosition(text: string): number | null {
     const normalized = text.trim();
@@ -211,8 +206,8 @@ function parsePosition(text: string): number | null {
 }
 
 function setTimelineRange([start, end]: [number, number]) {
-    startText.value = formatPosition(start);
-    endText.value = formatPosition(end);
+    startText.value = VideoClips.formatPosition(start);
+    endText.value = VideoClips.formatPosition(end);
 }
 
 function resetRange() {
@@ -228,7 +223,7 @@ function setCurrentPosition(target: Ref<string>) {
         Message.warning('映像の読み込み後に現在位置を指定してください。');
         return;
     }
-    target.value = formatPosition(Math.max(0, Math.min(durationMs.value, Math.round(position * 1000))));
+    target.value = VideoClips.formatPosition(Math.max(0, Math.min(durationMs.value, Math.round(position * 1000))));
 }
 
 function seek(text: string) {
@@ -289,22 +284,6 @@ watch(isShown, (shown, _, onCleanup) => {
     onCleanup(() => cancelAnimationFrame(frame));
 });
 
-function progress(clip: IVideoClip): number {
-    const duration = clip.end_position_ms - clip.start_position_ms;
-    return Math.max(0, Math.min(100, clip.processed_ms / duration * 100));
-}
-
-function jobStatus(clip: IVideoClip): string {
-    switch (clip.state) {
-        case 'Running': return `MP4 に変換しています... ${Math.floor(progress(clip))}%`;
-        case 'Finalizing': return 'MP4 を確認しています...';
-        case 'Cancelling': return '変換をキャンセルしています...';
-        case 'Cancelled': return '変換をキャンセルしました。';
-        case 'Completed': return 'ダウンロードできます。';
-        case 'Failed': return VideoClips.getFailureMessage(clip);
-    }
-}
-
 function isCurrentAccount(token: string | null): boolean {
     return isMounted && token !== null && Utils.getAccessToken() === token;
 }
@@ -334,7 +313,10 @@ watch([isShown, refreshKey], ([shown], _, onCleanup) => {
                 for (const clip of updated) {
                     const old = clips.value.find((item) => item.id === clip.id);
                     if (old === undefined || !VideoClips.isProcessing(old)) continue;
-                    if (clip.state === 'Completed') Message.success('MP4 の変換が完了しました。');
+                    if (clip.state === 'Completed') {
+                        Message.success('MP4 の変換が完了しました。');
+                        saveClip.value = clip;
+                    }
                     if (clip.state === 'Failed') Message.error(VideoClips.getFailureMessage(clip));
                     if (clip.state === 'Cancelled') Message.info('変換をキャンセルしました。');
                 }
@@ -362,6 +344,7 @@ watch(() => userStore.is_logged_in, (loggedIn) => {
     if (loggedIn) return;
     isShown.value = false;
     clips.value = [];
+    saveClip.value = null;
 });
 onBeforeUnmount(() => { isMounted = false; });
 
@@ -369,6 +352,7 @@ async function startClip() {
     if (range.value === null || isStarting.value || hasActiveClip.value) return;
     const token = Utils.getAccessToken();
     const [start, end] = range.value;
+    emit('exportStart');
     isStarting.value = true;
     try {
         const clip = await VideoClips.create(props.program.id, {
@@ -407,24 +391,6 @@ async function cancelClip(clip: IVideoClip) {
         refreshKey.value++;
     } catch (error) {
         if (isCurrentAccount(token)) showError(error, 'MP4 変換をキャンセルできませんでした。');
-    } finally {
-        pendingClipId.value = null;
-    }
-}
-
-async function downloadClip(clip: IVideoClip) {
-    if (pendingClipId.value !== null) return;
-    const token = Utils.getAccessToken();
-    pendingClipId.value = clip.id;
-    try {
-        const url = await VideoClips.authorizeDownload(clip);
-        if (!isCurrentAccount(token)) return;
-        const link = document.createElement('a');
-        link.href = url;
-        link.download = clip.filename;
-        link.click();
-    } catch (error) {
-        if (isCurrentAccount(token)) showError(error, 'MP4 をダウンロードできませんでした。');
     } finally {
         pendingClipId.value = null;
     }

@@ -40,6 +40,11 @@ const router = createRouter({
             component: () => import('@/views/Videos/Home.vue'),
         },
         {
+            path: '/videos/clips/',
+            name: 'Video Clips',
+            component: () => import('@/views/Videos/Clips.vue'),
+        },
+        {
             path: '/videos/search',
             name: 'Videos Search',
             component: () => import('@/views/Videos/Search.vue'),

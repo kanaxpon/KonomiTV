@@ -343,7 +343,7 @@ export class ProgramUtils {
      * @param key 番組情報のオブジェクトから取り出すプロパティのキー
      * @returns 装飾した文字列
      */
-    static decorateProgramInfo(program: IProgram | IRecordedProgram | ICaptureProgram | null, key: string): string {
+    static decorateProgramInfo(program: IProgram | IRecordedProgram | ICaptureProgram | Pick<IRecordedProgram, 'title'> | null, key: string): string {
 
         // program が空でないかつ、program[key] が存在する
         if (program !== null && program[key] !== null) {

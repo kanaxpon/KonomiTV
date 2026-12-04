@@ -48,7 +48,7 @@
         <VideoClipDialog v-if="canShowClip" :key="playerStore.recorded_program.id" v-model="isClipDialogShown"
             :program="playerStore.recorded_program" :get-playback-position="getPlaybackPosition"
             :get-preview-video="getCurrentVideo" :preview-playing="isClipPreviewPlaying"
-            @seek="seekClipPosition" @preview="previewClip" @pause-preview="pauseClipPreview" />
+            @seek="seekClipPosition" @preview="previewClip" @pause-preview="pauseClipPreview" @export-start="pauseClipForExport" />
     </div>
 </template>
 <script setup lang="ts">
@@ -105,6 +105,12 @@ const pauseClipPreview = () => {
     if (!isClipPreviewPlaying.value) return;
     stopClipPreview?.();
     getCurrentVideo()?.pause();
+};
+
+const pauseClipForExport = () => {
+    stopClipPreview?.();
+    getCurrentVideo()?.pause();
+    playerStore.event_emitter.emit('PauseClipPlayback', undefined);
 };
 
 const seekClipPosition = (seconds: number) => {
@@ -168,8 +174,21 @@ watch([canShowClip, () => playerStore.recorded_program.id], () => {
     isClipDialogShown.value = false;
     stopClipPreview?.();
 });
-watch(isClipDialogShown, (shown) => {
-    if (!shown) pauseClipPreview();
+watch(isClipDialogShown, (shown, _, onCleanup) => {
+    if (!shown) {
+        pauseClipForExport();
+        return;
+    }
+    const root = dplayerRoot.value;
+    if (root === null) return;
+    const guard = (event: Event) => {
+        if (!isClipPreviewPlaying.value && event.target instanceof HTMLVideoElement) {
+            event.target.pause();
+        }
+    };
+    // 再生キーやメディア通知からの操作は、編集画面の明示的なプレビュー操作と分ける
+    root.addEventListener('play', guard, true);
+    onCleanup(() => root.removeEventListener('play', guard, true));
 });
 onBeforeUnmount(pauseClipPreview);
 
