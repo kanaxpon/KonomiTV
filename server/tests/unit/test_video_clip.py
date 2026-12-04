@@ -13,15 +13,18 @@ from app.constants import LIBRARY_PATH
 from app.models.RecordedProgram import RecordedProgram
 from app.schemas import VideoClip, VideoClipCreateRequest
 from app.streams import VideoClipJobs
-from app.streams.VideoClipEncodingTask import VideoClipEncodingTask
+from app.streams.VideoClipEncodingTask import ClipMediaInfo, VideoClipEncodingTask
 
 
-@pytest.mark.parametrize(('container_format', 'dual_mono'), [('MPEG-TS', False), ('MPEG-4', False), ('MPEG-TS', True)])
+@pytest.mark.parametrize(('container_format', 'dual_mono', 'empty_audio_pid'), [
+    ('MPEG-TS', False, False), ('MPEG-4', False, False), ('MPEG-TS', True, False), ('MPEG-TS', False, True),
+])
 async def test_clip_preserves_requested_frames_and_audio(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     container_format: Literal['MPEG-TS', 'MPEG-4'],
     dual_mono: bool,
+    empty_audio_pid: bool,
 ) -> None:
     """ キーフレーム間の範囲を切り出し、指定した映像と音声トラックが得られることを確認する。 """
 
@@ -63,6 +66,19 @@ async def test_clip_preserves_requested_frames_and_audio(
         id=uuid4().hex, video_id=1, start_position_ms=14240, end_position_ms=15760, quality='Standard', filename='test.mp4',
     )
     task = VideoClipEncodingTask(program, source, target, clip)
+    if empty_audio_pid:
+        probe = task.probe
+
+        async def ProbeWithEmptyAudioPID(path: Path, file_format: str) -> ClipMediaInfo:
+            result = await probe(path, file_format)
+            if file_format == 'mpegts':
+                # 区間内で検出できる副音声に加え、PMT にだけ存在する別の PID も再現する
+                streams = result.setdefault('streams', [])
+                [stream for stream in streams if stream['codec_type'] == 'audio'][-1]['channels'] = 0
+                streams.append({'index': 99, 'codec_type': 'audio', 'codec_name': 'aac', 'channels': 0})
+            return result
+
+        monkeypatch.setattr(task, 'probe', ProbeWithEmptyAudioPID)
     await task.run()
     media = await task.probe(target, 'mov')
     assert [stream.get('codec_name') for stream in media.get('streams', [])] == ['h264', 'aac', 'aac']

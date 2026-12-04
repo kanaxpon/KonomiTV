@@ -32,6 +32,12 @@ class ClipMediaStream(TypedDict):
     duration: NotRequired[str]
 
 
+class ClipMediaFrame(TypedDict):
+    stream_index: int
+    best_effort_timestamp_time: NotRequired[str]
+    channels: NotRequired[int]
+
+
 class ClipMediaProgram(TypedDict):
     program_id: int
     streams: list[ClipMediaStream]
@@ -91,18 +97,34 @@ class VideoClipEncodingTask:
         elif self.program.recorded_video.container_format == 'MPEG-TS' and len(info.get('programs', [])) > 1:
             raise VideoClipEncodingError('InputServiceUnavailable')
         video = next((stream for stream in streams if stream.get('codec_type') == 'video'), None)
-        audio = [stream for stream in streams if stream.get('codec_type') == 'audio']
+        audio = [stream for stream in streams if stream['codec_type'] == 'audio']
         if video is None or not audio:
             raise VideoClipEncodingError('InputStreamsUnavailable')
 
         # MPEG-TS では映像・音声で開始 PTS が異なり得る。録画再生に合わせ、映像先頭を時刻の基準にする
         start_seconds = self.clip.start_position_ms / 1000
-        if self.program.recorded_video.container_format == 'MPEG-TS':
-            try:
-                start_seconds += float(video.get('start_time', info['format']['start_time'])) - float(info['format']['start_time'])
-            except (KeyError, ValueError, TypeError):
-                pass
         duration = (self.clip.end_position_ms - self.clip.start_position_ms) / 1000
+        video_filters = ['yadif=mode=send_frame:parity=auto:deint=interlaced']
+        if input_format == 'mpegts':
+            format_start = float(info['format'].get('start_time', '0'))
+            start_seconds += float(video.get('start_time', str(format_start))) - format_start
+            if any(stream.get('channels', 0) == 0 for stream in audio):
+                # PMT にだけ存在する副音声と、録画の途中から有効になる副音声を区別する
+                frames = await self.probeFrames('a', f'{format_start + start_seconds:.6f}%+{min(duration + 1, 4):.6f}')
+                decoded = {frame['stream_index']: frame.get('channels', 0) for frame in frames if frame.get('channels', 0) > 0}
+                for stream in audio:
+                    if stream.get('channels', 0) == 0 and stream['index'] in decoded:
+                        stream['channels'] = decoded[stream['index']]
+                audio = [stream for stream in audio if stream.get('channels', 0) > 0]
+                if not audio:
+                    raise VideoClipEncodingError('InputStreamsUnavailable')
+            if start_seconds < 1:
+                # 録画先頭が GOP の途中なら、デコードできる最初の映像まで黒画面で補い音声と時間軸を維持する
+                frames = await self.probeFrames(str(video['index']), '%+2')
+                if frames and 'best_effort_timestamp_time' in frames[0]:
+                    first_frame = float(frames[0]['best_effort_timestamp_time']) - format_start
+                    if start_seconds < first_frame <= 1:
+                        video_filters += ['setpts=PTS-STARTPTS', f'tpad=start_duration={first_frame:.6f}']
         seek_seconds = max(0.0, start_seconds - PREROLL_SECONDS)
         trim_seconds = max(0.0, start_seconds - seek_seconds)
 
@@ -128,7 +150,7 @@ class VideoClipEncodingTask:
         # 同じ MP4 mux と音声経路で QSV を試し、利用できない場合だけソフトウェアに切り替える
         if Config().general.encoder == 'QSVEncC':
             try:
-                await self.encode(arguments, duration, audio_track_count, hardware=True)
+                await self.encode(arguments, duration, audio_track_count, video_filters, hardware=True)
             except VideoClipEncodingError as error:
                 if str(error) != 'EncodeFailed':
                     raise
@@ -137,14 +159,17 @@ class VideoClipEncodingTask:
             else:
                 return
 
-        await self.encode(arguments, duration, audio_track_count, hardware=False)
+        await self.encode(arguments, duration, audio_track_count, video_filters, hardware=False)
 
-    async def encode(self, input_arguments: list[str], duration: float, audio_track_count: int, *, hardware: bool) -> None:
+    async def encode(
+        self, input_arguments: list[str], duration: float, audio_track_count: int, video_filters: list[str], *, hardware: bool,
+    ) -> None:
         """
         Args:
             input_arguments: 入力の時刻とストリームを確定した FFmpeg 引数。
             duration: 出力予定時間 (秒)。
             audio_track_count: 保存する音声トラックの数。
+            video_filters: デインターレースと先頭補完を行うフィルター。
             hardware: QSV で H.264 をエンコードするか。
         Returns:
             None
@@ -153,7 +178,7 @@ class VideoClipEncodingTask:
         self.clip.encoder = 'QSV' if hardware else 'FFmpeg'
         self.clip.processed_ms = 0
         quality = {'High': 18, 'Standard': 22, 'Low': 28}[self.clip.quality]
-        filters = ['yadif=mode=send_frame:parity=auto:deint=interlaced']
+        filters = video_filters.copy()
         device: list[str] = []
         if hardware:
             filters.append('format=nv12')
@@ -264,6 +289,18 @@ class VideoClipEncodingTask:
                 '-v', 'error', '-protocol_whitelist', 'file', '-f', file_format, '-show_programs', '-show_streams', '-show_format', '-of', 'json', str(path),
             ])
         return cast(ClipMediaInfo, json.loads(data))
+
+    async def probeFrames(self, streams: str, interval: str) -> list[ClipMediaFrame]:
+        """ MPEG-TS の限られた区間から、実際にデコードできるフレームを調べる。 """
+
+        async with asyncio.timeout(15):
+            data = await self.runProcess(LIBRARY_PATH['FFprobe'], [
+                '-v', 'error', '-protocol_whitelist', 'file', '-f', 'mpegts', '-threads', '2', '-select_streams', streams,
+                '-read_intervals', interval, '-show_frames',
+                '-show_entries', 'frame=stream_index,best_effort_timestamp_time,channels',
+                '-of', 'json', str(self.source),
+            ])
+        return cast(list[ClipMediaFrame], json.loads(data).get('frames', []))
 
     async def runProcess(
         self,
