@@ -21,25 +21,27 @@
         <div class="video-clip-card__details">
             <h3 class="text-body-2 font-weight-bold"
                 v-html="ProgramUtils.decorateProgramInfo({title: clip.program_title || '録画番組'}, 'title')"></h3>
-            <div class="text-caption text-text-darken-1">
-                {{VideoClips.formatPosition(clip.start_position_ms)}} – {{VideoClips.formatPosition(clip.end_position_ms)}}
+            <div class="video-clip-card__metadata">
+                <div class="text-caption text-text-darken-1">
+                    {{VideoClips.formatPosition(clip.start_position_ms)}} – {{VideoClips.formatPosition(clip.end_position_ms)}}
+                </div>
+                <div class="text-caption text-text-darken-1">
+                    MP4 · {{VideoClips.formatQuality(clip.quality)}}
+                    <template v-if="clip.file_size !== null"> · {{Utils.formatBytes(clip.file_size)}}</template>
+                    <template v-if="clip.custom_filename"> · ファイル名指定</template>
+                </div>
+                <div class="d-flex flex-wrap ga-sm-3 text-caption text-text-darken-1">
+                    <span v-if="clip.completed_at || clip.created_at">
+                        生成 {{dayjs(clip.completed_at ?? clip.created_at).format('YYYY/MM/DD HH:mm')}}
+                    </span>
+                    <span v-if="clip.state === 'Completed' && clip.expires_at">
+                        自動削除 {{dayjs(clip.expires_at).format('YYYY/MM/DD HH:mm')}}
+                    </span>
+                </div>
+                <div v-if="clip.state !== 'Completed'" class="text-caption mt-1">{{VideoClips.formatStatus(clip)}}</div>
+                <v-progress-linear v-if="VideoClips.isProcessing(clip)" color="secondary"
+                    :model-value="VideoClips.progress(clip)" />
             </div>
-            <div class="text-caption text-text-darken-1">
-                MP4 · {{VideoClips.formatQuality(clip.quality)}}
-                <template v-if="clip.file_size !== null"> · {{Utils.formatBytes(clip.file_size)}}</template>
-                <template v-if="clip.custom_filename"> · ファイル名指定</template>
-            </div>
-            <div class="d-flex flex-wrap ga-sm-3 text-caption text-text-darken-1">
-                <span v-if="clip.completed_at || clip.created_at">
-                    生成 {{dayjs(clip.completed_at ?? clip.created_at).format('YYYY/MM/DD HH:mm')}}
-                </span>
-                <span v-if="clip.state === 'Completed' && clip.expires_at">
-                    自動削除 {{dayjs(clip.expires_at).format('YYYY/MM/DD HH:mm')}}
-                </span>
-            </div>
-            <div v-if="clip.state !== 'Completed'" class="text-caption mt-1">{{VideoClips.formatStatus(clip)}}</div>
-            <v-progress-linear v-if="VideoClips.isProcessing(clip)" color="secondary"
-                :model-value="VideoClips.progress(clip)" />
         </div>
         <div class="d-flex video-clip-card__actions">
             <v-btn v-if="clip.state === 'Completed'" variant="text" color="secondary" height="44"
@@ -150,7 +152,7 @@ onBeforeUnmount(() => {
             width: clamp(72px, 24vw, 110px);
         }
 
-        @include smartphone-horizontal-short {
+        @media (min-width: 601px) and (max-width: 960px) {
             width: 128px;
         }
     }
@@ -186,7 +188,7 @@ onBeforeUnmount(() => {
         overflow-wrap: anywhere;
     }
 
-    @include smartphone-vertical {
+    @media (max-width: 960px) {
         &__actions {
             flex-direction: column;
         }
@@ -199,6 +201,30 @@ onBeforeUnmount(() => {
 
         &__save-label {
             display: none;
+        }
+    }
+
+    @media (max-width: 359px) {
+        &__details {
+            display: contents;
+        }
+
+        h3 {
+            grid-area: 1 / 2;
+            overflow-wrap: anywhere;
+        }
+
+        &__media {
+            grid-area: 1 / 1;
+        }
+
+        &__actions {
+            grid-area: 1 / 3;
+        }
+
+        &__metadata {
+            grid-area: 2 / 2 / 3 / 4;
+            overflow-wrap: anywhere;
         }
     }
 }
