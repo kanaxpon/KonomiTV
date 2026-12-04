@@ -18,6 +18,8 @@ export interface IVideoClip {
     expires_at: string | null;
     error_code: string | null;
     program_title: string;
+    custom_filename: boolean | null;
+    created_at: string | null;
     completed_at: string | null;
     duration_ms: number | null;
     file_size: number | null;
@@ -65,6 +67,10 @@ class VideoClips {
             throw VideoClips.getError(response, '切り抜きを削除できませんでした。');
         }
         return response.data;
+    }
+
+    static formatQuality(quality: VideoClipQuality): string {
+        return {High: '高画質', Standard: '標準画質', Low: '低画質'}[quality];
     }
 
     static formatPosition(milliseconds: number): string {
@@ -133,6 +139,20 @@ class VideoClips {
             throw VideoClips.getError(response, 'MP4 をダウンロードできませんでした。');
         }
         // Cookie 発行後、ブラウザーの添付ダウンロードへ引き継ぐ
+        return Utils.api_base_url + path;
+    }
+
+    static async getThumbnail(clip: IVideoClip, signal: AbortSignal): Promise<Blob | null> {
+        const response = await APIClient.get<Blob>(`/videos/${clip.video_id}/clips/${clip.id}/thumbnail`, {
+            responseType: 'blob', signal,
+        });
+        return response.type === 'success' ? response.data : null;
+    }
+
+    static async authorizePlayback(clip: IVideoClip, signal: AbortSignal): Promise<string> {
+        const path = `/videos/${clip.video_id}/clips/${clip.id}/playback`;
+        const response = await APIClient.post<void>(path, undefined, {signal});
+        if (response.type === 'error') throw VideoClips.getError(response, 'MP4 を再生できませんでした。');
         return Utils.api_base_url + path;
     }
 

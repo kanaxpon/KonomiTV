@@ -25,7 +25,11 @@
                     <v-alert v-else-if="loadError !== null" color="error" variant="tonal">{{loadError}}</v-alert>
                     <div v-else-if="library !== null">
                         <div class="d-flex align-center flex-wrap ga-2 px-2 mb-3">
-                            <span class="text-body-2 mr-auto">生成済み動画の合計 {{Utils.formatBytes(library.total_size)}}</span>
+                            <span class="text-body-2 mr-auto">
+                                {{library.clips.length}} 件 · 合計 {{Utils.formatBytes(library.total_size)}}
+                            </span>
+                            <v-select v-model="sortOrder" :items="sortOptions" aria-label="並び替え"
+                                class="video-clips-page__sort" variant="outlined" density="compact" hide-details />
                             <v-btn v-if="selectedIds.length > 0" variant="text" color="error"
                                 @click="confirmIds = [...selectedIds]">
                                 <Icon icon="fluent:delete-16-regular" width="18px" />
@@ -36,40 +40,10 @@
                             <p v-if="library.clips.length === 0" class="text-body-2 text-center text-text-darken-1 pa-6">
                                 まだ切り抜きがありません。録画再生画面から MP4 に変換できます。
                             </p>
-                            <article v-for="item in library.clips" :key="item.id" class="video-clips-page__item pa-4">
-                                <div class="d-flex align-start ga-2">
-                                    <v-checkbox-btn v-if="item.state === 'Completed'" v-model="selectedIds" :value="item.id"
-                                        class="flex-grow-0 flex-shrink-0" color="secondary" :aria-label="`${item.filename} を選択`" />
-                                    <div class="video-clips-page__details flex-grow-1">
-                                        <h3 class="text-body-1 font-weight-bold text-break">{{item.filename}}</h3>
-                                        <div class="text-body-2 text-text-darken-1 text-break" v-html="ProgramUtils.decorateProgramInfo({title: item.program_title}, 'title')"></div>
-                                        <div class="text-body-2 mt-2">
-                                            {{VideoClips.formatPosition(item.start_position_ms)}} – {{VideoClips.formatPosition(item.end_position_ms)}}
-                                            <span>（{{VideoClips.formatPosition(item.duration_ms ?? item.end_position_ms - item.start_position_ms)}}）</span>
-                                            <span v-if="item.file_size !== null"> · {{Utils.formatBytes(item.file_size)}}</span>
-                                        </div>
-                                        <div v-if="item.completed_at !== null" class="text-body-2 text-text-darken-1">
-                                            生成 {{dayjs(item.completed_at).format('YYYY/MM/DD HH:mm')}}
-                                        </div>
-                                        <div v-if="item.state === 'Completed' && item.expires_at !== null" class="text-body-2 text-text-darken-1">
-                                            自動削除 {{dayjs(item.expires_at).format('YYYY/MM/DD HH:mm')}}
-                                        </div>
-                                        <div class="text-body-2">{{VideoClips.formatStatus(item)}}</div>
-                                        <v-progress-linear v-if="VideoClips.isProcessing(item)" color="secondary"
-                                            :model-value="VideoClips.progress(item)" />
-                                    </div>
-                                </div>
-                                <div v-if="item.state === 'Completed'" class="d-flex flex-wrap justify-end ga-2 mt-2">
-                                    <v-btn variant="text" color="secondary" @click="saveClip = item">
-                                        <Icon icon="fluent:arrow-download-16-filled" width="18px" />
-                                        <span class="ml-1">保存方法を選ぶ</span>
-                                    </v-btn>
-                                    <v-btn variant="text" color="error" @click="confirmIds = [item.id]">
-                                        <Icon icon="fluent:delete-16-regular" width="18px" />
-                                        <span class="ml-1">削除</span>
-                                    </v-btn>
-                                </div>
-                            </article>
+                            <VideoClipCard v-for="item in sortedClips" :key="item.id" :clip="item"
+                                :selected="selectedIds.includes(item.id)" class="video-clips-page__item"
+                                @update:selected="selectClip(item.id, $event)" @save="saveClip = item"
+                                @play="playClip = item" @details="detailsClip = item" @remove="confirmIds = [item.id]" />
                         </v-sheet>
                     </div>
                     <v-progress-linear v-else-if="isLoading" indeterminate color="secondary" />
@@ -77,6 +51,51 @@
             </div>
         </main>
         <VideoClipSaveDialog v-model="saveClip" />
+        <v-dialog :model-value="playClip !== null" max-width="800"
+            @update:model-value="(shown) => { if (!shown) playClip = null; }">
+            <v-card>
+                <v-card-title class="text-center text-wrap pt-6 font-weight-bold">
+                    <span v-html="ProgramUtils.decorateProgramInfo({title: playClip?.program_title || '切り抜き動画'}, 'title')"></span>
+                </v-card-title>
+                <v-card-text class="pt-2 pb-0">
+                    <video v-if="playbackURL" ref="playbackVideo" :src="playbackURL" class="video-clips-page__player rounded"
+                        controls playsinline preload="metadata" aria-label="切り抜き動画"
+                        @error="playbackError = '動画を読み込めませんでした。削除済みの場合は一覧を更新してください。'"></video>
+                    <v-alert v-if="playbackError" color="error" variant="tonal">{{playbackError}}</v-alert>
+                    <v-progress-linear v-else-if="!playbackURL" indeterminate color="secondary" />
+                </v-card-text>
+                <v-card-actions class="pt-4 px-6 pb-6">
+                    <v-spacer />
+                    <v-btn variant="text" color="text" @click="playClip = null">
+                        <Icon icon="fluent:dismiss-16-filled" width="18px" />
+                        <span class="ml-1">閉じる</span>
+                    </v-btn>
+                </v-card-actions>
+            </v-card>
+        </v-dialog>
+        <v-dialog :model-value="detailsClip !== null" max-width="480"
+            @update:model-value="(shown) => { if (!shown) detailsClip = null; }">
+            <v-card>
+                <v-card-title class="d-flex justify-center pt-6 font-weight-bold">ファイル情報</v-card-title>
+                <v-card-text v-if="detailsClip" class="pt-2 pb-0 text-break">
+                    <div class="text-caption text-text-darken-1">
+                        {{detailsClip.custom_filename ? '指定したファイル名' : 'ファイル名'}}
+                    </div>
+                    <div>{{detailsClip.filename}}</div>
+                    <div class="mt-2">
+                        MP4 · {{VideoClips.formatQuality(detailsClip.quality)}}
+                        <template v-if="detailsClip.file_size !== null"> · {{Utils.formatBytes(detailsClip.file_size)}}</template>
+                    </div>
+                </v-card-text>
+                <v-card-actions class="pt-4 px-6 pb-6">
+                    <v-spacer />
+                    <v-btn variant="text" color="text" @click="detailsClip = null">
+                        <Icon icon="fluent:dismiss-16-filled" width="18px" />
+                        <span class="ml-1">閉じる</span>
+                    </v-btn>
+                </v-card-actions>
+            </v-card>
+        </v-dialog>
         <v-dialog :model-value="confirmIds.length > 0" :persistent="isDeleting" max-width="440"
             @update:model-value="(shown) => { if (!shown) confirmIds = []; }">
             <v-card>
@@ -102,13 +121,14 @@
 </template>
 <script setup lang="ts">
 
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 
 import Breadcrumbs from '@/components/Breadcrumbs.vue';
 import HeaderBar from '@/components/HeaderBar.vue';
 import Navigation from '@/components/Navigation.vue';
 import SPHeaderBar from '@/components/SPHeaderBar.vue';
 import VideoClipSaveDialog from '@/components/Videos/Dialogs/VideoClipSaveDialog.vue';
+import VideoClipCard from '@/components/Videos/VideoClipCard.vue';
 import Message from '@/message';
 import VideoClips, { type IVideoClip } from '@/services/VideoClips';
 import useUserStore from '@/stores/UserStore';
@@ -124,6 +144,60 @@ const isDeleting = ref(false);
 const selectedIds = ref<string[]>([]);
 const confirmIds = ref<string[]>([]);
 const saveClip = ref<IVideoClip | null>(null);
+const detailsClip = ref<IVideoClip | null>(null);
+const playClip = ref<IVideoClip | null>(null);
+const playbackVideo = ref<HTMLVideoElement | null>(null);
+const playbackURL = ref<string | null>(null);
+const playbackError = ref<string | null>(null);
+const sortOrder = ref<'newest' | 'oldest' | 'size' | 'duration'>('newest');
+const sortOptions = [
+    {title: '新しい順', value: 'newest'},
+    {title: '古い順', value: 'oldest'},
+    {title: 'ファイルサイズ順', value: 'size'},
+    {title: '再生時間順', value: 'duration'},
+];
+
+const sortedClips = computed(() => {
+    const clips = library.value?.clips ?? [];
+    const date = (clip: IVideoClip) => dayjs(clip.completed_at ?? clip.created_at ?? 0).valueOf();
+    const duration = (clip: IVideoClip) => clip.duration_ms ?? clip.end_position_ms - clip.start_position_ms;
+    return [...clips].sort((a, b) => {
+        switch (sortOrder.value) {
+            case 'oldest': return date(a) - date(b);
+            case 'size': return (b.file_size ?? 0) - (a.file_size ?? 0) || date(b) - date(a);
+            case 'duration': return duration(b) - duration(a) || date(b) - date(a);
+            default: return date(b) - date(a);
+        }
+    });
+});
+
+function selectClip(id: string, selected: boolean) {
+    selectedIds.value = selected ? [...selectedIds.value, id] : selectedIds.value.filter((item) => item !== id);
+}
+
+watch(playClip, async (clip, _, onCleanup) => {
+    if (clip === null) return;
+    const controller = new AbortController();
+    playbackError.value = null;
+    onCleanup(() => {
+        controller.abort();
+        const video = playbackVideo.value;
+        if (video !== null) {
+            video.pause();
+            video.removeAttribute('src');
+            video.load();
+        }
+        playbackURL.value = null;
+    });
+    try {
+        const url = await VideoClips.authorizePlayback(clip, controller.signal);
+        if (!controller.signal.aborted) playbackURL.value = url;
+    } catch (error) {
+        if (!controller.signal.aborted) {
+            playbackError.value = error instanceof Error ? error.message : '動画を再生できませんでした。';
+        }
+    }
+});
 let request: AbortController | null = null;
 let mounted = true;
 
@@ -161,7 +235,7 @@ async function remove() {
         const result = await VideoClips.deleteCompleted(ids);
         if (!mounted || token !== Utils.getAccessToken()) return;
         if (result.deleted_ids.length > 0) Message.success(`${result.deleted_ids.length} 件の切り抜きを削除しました。`);
-        if (result.unavailable_ids.length > 0) Message.warning('削除できない動画があります。ダウンロード中の動画は完了後に再度お試しください。');
+        if (result.unavailable_ids.length > 0) Message.warning('削除できない動画があります。再生・ダウンロード中の動画は終了後に再度お試しください。');
         confirmIds.value = [];
         await refresh();
     } catch (error) {
@@ -178,6 +252,8 @@ watch(() => userStore.is_logged_in, () => {
     selectedIds.value = [];
     confirmIds.value = [];
     saveClip.value = null;
+    detailsClip.value = null;
+    playClip.value = null;
     void refresh();
 });
 onMounted(refresh);
@@ -205,8 +281,7 @@ onBeforeUnmount(() => {
         padding: 8px 8px 20px;
     }
 
-    &__wrapper,
-    &__details {
+    &__wrapper {
         min-width: 0;
     }
 
@@ -223,6 +298,18 @@ onBeforeUnmount(() => {
             font-size: 22px;
             padding-bottom: 16px;
         }
+    }
+
+    &__sort {
+        flex: 0 1 165px;
+        min-width: 128px;
+    }
+
+    &__player {
+        display: block;
+        width: 100%;
+        max-height: 65dvh;
+        background: black;
     }
 
     &__item + &__item {
