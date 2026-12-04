@@ -7,8 +7,8 @@
             <v-card-text class="pt-2 pb-0">
                 <div class="text-body-2 text-text-darken-1 mb-4"
                     v-html="ProgramUtils.decorateProgramInfo(program, 'title')"></div>
-                <div class="clip-editor mb-2">
-                    <div class="clip-preview">
+                <v-sheet class="clip-editor mb-4 pa-3" color="background-lighten-1" rounded="lg">
+                    <div class="clip-preview overflow-hidden rounded">
                         <canvas ref="previewCanvas" class="clip-preview__canvas" width="640" height="360"
                             aria-label="切り抜きプレビュー" role="img"></canvas>
                         <span v-if="!hasPreviewFrame" class="clip-preview__placeholder text-caption text-text-darken-1">映像を読み込んでいます…</span>
@@ -23,7 +23,7 @@
                             <span>終了 {{VideoClips.formatPosition(timelineRange[1])}}</span>
                             <span v-if="range !== null">長さ {{VideoClips.formatPosition(range[1] - range[0])}}</span>
                         </div>
-                        <div class="d-flex flex-wrap align-center mb-2">
+                        <div class="d-flex flex-wrap align-center">
                             <span class="text-body-2 mr-auto">再生位置 {{VideoClips.formatPosition(playheadMs)}}</span>
                             <v-btn size="small" variant="text" color="text" :disabled="range === null && !previewPlaying"
                                 @click="preview">
@@ -32,7 +32,7 @@
                             </v-btn>
                         </div>
                     </div>
-                </div>
+                </v-sheet>
                 <v-row dense>
                     <v-col v-for="boundary in boundaries" :key="boundary.label" cols="12" sm="6">
                         <v-text-field v-model="boundary.text.value" :label="boundary.label"
@@ -75,8 +75,8 @@
                         <span class="ml-1">再読み込み</span>
                     </v-btn>
                 </v-alert>
-                <v-list v-if="clips.length > 0" class="mt-3" bg-color="transparent" density="compact">
-                    <v-list-item v-for="clip in clips" :key="clip.id" class="px-0">
+                <v-list v-if="clips.length > 0" class="mt-3 rounded-lg" bg-color="background-lighten-1" density="compact">
+                    <v-list-item v-for="clip in clips" :key="clip.id" class="px-3">
                         <div class="d-flex flex-wrap align-center ga-2 py-2">
                             <div class="clip-job-details flex-grow-1">
                                 <div class="text-body-2">{{clip.filename}}</div>
@@ -421,8 +421,6 @@ async function cancelClip(clip: IVideoClip) {
     margin-inline: auto;
     width: min(100%, 400px);
     background: #000;
-    border-radius: 5px;
-    overflow: hidden;
 
     @include smartphone-horizontal {
         width: min(100%, 245px);

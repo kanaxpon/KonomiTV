@@ -1,30 +1,32 @@
 <template>
     <v-dialog :model-value="clip !== null" max-width="480" scrollable @update:model-value="close">
         <v-card v-if="clip !== null">
-            <v-card-title class="d-flex justify-center pt-6 font-weight-bold">{{heading}}</v-card-title>
+            <v-card-title class="text-center text-wrap pt-6 font-weight-bold">{{heading}}</v-card-title>
             <v-card-text class="pt-2 pb-0">
-                <div class="font-weight-bold mb-1 text-break">{{clip.filename}}</div>
-                <div class="text-body-2">
-                    {{VideoClips.formatPosition(clip.duration_ms ?? clip.end_position_ms - clip.start_position_ms)}}
-                    <template v-if="clip.file_size !== null"> · {{Utils.formatBytes(clip.file_size)}}</template>
-                </div>
-                <p v-if="clip.expires_at !== null" class="text-body-2 text-text-darken-1 mt-2 mb-2">
-                    {{dayjs(clip.expires_at).format('YYYY/MM/DD HH:mm')}} にサーバーから自動削除されます。
-                </p>
+                <v-sheet color="background-lighten-1" rounded="lg" class="pa-3">
+                    <div class="font-weight-bold mb-1 text-break">{{clip.filename}}</div>
+                    <div class="text-body-2">
+                        {{VideoClips.formatPosition(clip.duration_ms ?? clip.end_position_ms - clip.start_position_ms)}}
+                        <template v-if="clip.file_size !== null"> · {{Utils.formatBytes(clip.file_size)}}</template>
+                    </div>
+                    <p v-if="clip.expires_at !== null" class="text-body-2 text-text-darken-1 mt-2 mb-0">
+                        {{dayjs(clip.expires_at).format('YYYY/MM/DD HH:mm')}} にサーバーから自動削除されます。
+                    </p>
+                </v-sheet>
                 <div class="d-flex flex-column ga-2 mt-4">
                     <v-btn v-if="isHTTPS" color="secondary" variant="flat" height="40" :loading="action === 'download'"
                         :disabled="action !== null" @click="download">
-                        <Icon icon="fluent:arrow-download-16-filled" width="18px" />
+                        <Icon icon="fluent:arrow-download-16-filled" width="18px" height="18px" />
                         <span class="ml-1">MP4 をダウンロード</span>
                     </v-btn>
                     <v-btn v-else :href="httpsURL" color="secondary" variant="flat" height="40">
-                        <Icon icon="fluent:lock-closed-16-regular" width="18px" />
+                        <Icon icon="fluent:lock-closed-16-regular" width="18px" height="18px" />
                         <span class="ml-1">HTTPS で開いてダウンロード</span>
                     </v-btn>
-                    <v-btn v-if="showShare" color="text" variant="outlined" height="40"
+                    <v-btn v-if="showShare" color="background-lighten-1" variant="flat" height="40"
                         :loading="action === 'share'" :disabled="preparedFile === null || action !== null"
                         @click="share">
-                        <Icon icon="fluent:share-16-regular" width="18px" />
+                        <Icon icon="fluent:share-16-regular" width="18px" height="18px" />
                         <span class="ml-1">{{action === 'prepare' ? '共有ファイルを準備中…' : '共有シートを開く'}}</span>
                     </v-btn>
                 </div>
@@ -37,12 +39,12 @@
             </v-card-text>
             <v-card-actions class="pt-4 px-6 pb-6 flex-wrap">
                 <v-btn v-if="showLibraryLink" to="/videos/clips/" color="text" variant="text" @click="close(false)">
-                    <Icon icon="fluent:filmstrip-16-regular" width="18px" />
+                    <Icon icon="fluent:filmstrip-16-regular" width="18px" height="18px" />
                     <span class="ml-1">切り抜き一覧</span>
                 </v-btn>
                 <v-spacer />
                 <v-btn color="text" variant="text" @click="close(false)">
-                    <Icon icon="fluent:dismiss-16-filled" width="18px" />
+                    <Icon icon="fluent:dismiss-16-filled" width="18px" height="18px" />
                     <span class="ml-1">閉じる</span>
                 </v-btn>
             </v-card-actions>

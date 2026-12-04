@@ -3,74 +3,77 @@
         <HeaderBar />
         <main>
             <Navigation />
-            <div class="video-clips-page">
+            <div class="d-flex flex-column w-100 video-clips-page__wrapper">
                 <SPHeaderBar />
-                <Breadcrumbs :crumbs="[
-                    {name: 'ホーム', path: '/'},
-                    {name: 'ビデオをみる', path: '/videos/'},
-                    {name: '切り抜き一覧', path: '/videos/clips/', disabled: true},
-                ]" />
-                <div class="d-flex flex-wrap align-center ga-2 mb-4">
-                    <h2 class="mr-auto">切り抜き一覧</h2>
-                    <v-btn variant="text" color="text" :loading="isLoading" @click="refresh">
-                        <Icon icon="fluent:arrow-clockwise-16-regular" width="18px" />
-                        <span class="ml-1">更新</span>
-                    </v-btn>
-                </div>
-                <v-alert v-if="requiresLogin" color="warning" variant="tonal">
-                    切り抜きを管理するにはログインしてください。
-                    <v-btn to="/login/" variant="text" color="text">ログイン</v-btn>
-                </v-alert>
-                <v-alert v-else-if="loadError !== null" color="error" variant="tonal">{{loadError}}</v-alert>
-                <div v-else-if="library !== null">
-                    <div class="d-flex align-center flex-wrap ga-2 mb-3">
-                        <span class="text-body-2 mr-auto">生成済み動画の合計 {{Utils.formatBytes(library.total_size)}}</span>
-                        <v-btn v-if="selectedIds.length > 0" variant="text" color="error"
-                            @click="confirmIds = [...selectedIds]">
-                            <Icon icon="fluent:delete-16-regular" width="18px" />
-                            <span class="ml-1">{{selectedIds.length}} 件を削除</span>
+                <div class="video-clips-page">
+                    <Breadcrumbs :crumbs="[
+                        {name: 'ホーム', path: '/'},
+                        {name: 'ビデオをみる', path: '/videos/'},
+                        {name: '切り抜き一覧', path: '/videos/clips/', disabled: true},
+                    ]" />
+                    <div class="video-clips-page__header d-flex flex-wrap align-center ga-2">
+                        <h2 class="video-clips-page__title mr-auto">切り抜き一覧</h2>
+                        <v-btn variant="text" color="text" :loading="isLoading" @click="refresh">
+                            <Icon icon="fluent:arrow-clockwise-16-regular" width="18px" />
+                            <span class="ml-1">更新</span>
                         </v-btn>
                     </div>
-                    <p v-if="library.clips.length === 0" class="text-body-2 text-text-darken-1">
-                        まだ切り抜きがありません。録画再生画面から MP4 に変換できます。
-                    </p>
-                    <v-card v-for="item in library.clips" :key="item.id" class="mb-3" variant="tonal">
-                        <v-card-text class="d-flex align-start ga-2">
-                            <v-checkbox-btn v-if="item.state === 'Completed'" v-model="selectedIds" :value="item.id"
-                                color="secondary" :aria-label="`${item.filename} を選択`" />
-                            <div class="video-clips-page__details flex-grow-1">
-                                <div class="font-weight-bold text-break">{{item.filename}}</div>
-                                <div class="text-body-2 text-text-darken-1 text-break" v-html="ProgramUtils.decorateProgramInfo({title: item.program_title}, 'title')"></div>
-                                <div class="text-body-2 mt-2">
-                                    {{VideoClips.formatPosition(item.start_position_ms)}} – {{VideoClips.formatPosition(item.end_position_ms)}}
-                                    <span>（{{VideoClips.formatPosition(item.duration_ms ?? item.end_position_ms - item.start_position_ms)}}）</span>
-                                    <span v-if="item.file_size !== null"> · {{Utils.formatBytes(item.file_size)}}</span>
-                                </div>
-                                <div v-if="item.completed_at !== null" class="text-body-2 text-text-darken-1">
-                                    生成 {{dayjs(item.completed_at).format('YYYY/MM/DD HH:mm')}}
-                                </div>
-                                <div v-if="item.state === 'Completed' && item.expires_at !== null" class="text-body-2 text-text-darken-1">
-                                    自動削除 {{dayjs(item.expires_at).format('YYYY/MM/DD HH:mm')}}
-                                </div>
-                                <div class="text-body-2">{{VideoClips.formatStatus(item)}}</div>
-                                <v-progress-linear v-if="VideoClips.isProcessing(item)" color="secondary"
-                                    :model-value="VideoClips.progress(item)" />
-                            </div>
-                        </v-card-text>
-                        <v-card-actions v-if="item.state === 'Completed'" class="flex-wrap pt-0 px-4 pb-3">
-                            <v-spacer />
-                            <v-btn variant="text" color="secondary" @click="saveClip = item">
-                                <Icon icon="fluent:arrow-download-16-filled" width="18px" />
-                                <span class="ml-1">保存方法を選ぶ</span>
-                            </v-btn>
-                            <v-btn variant="text" color="error" @click="confirmIds = [item.id]">
+                    <v-alert v-if="requiresLogin" color="warning" variant="tonal">
+                        切り抜きを管理するにはログインしてください。
+                        <v-btn to="/login/" variant="text" color="text">ログイン</v-btn>
+                    </v-alert>
+                    <v-alert v-else-if="loadError !== null" color="error" variant="tonal">{{loadError}}</v-alert>
+                    <div v-else-if="library !== null">
+                        <div class="d-flex align-center flex-wrap ga-2 px-2 mb-3">
+                            <span class="text-body-2 mr-auto">生成済み動画の合計 {{Utils.formatBytes(library.total_size)}}</span>
+                            <v-btn v-if="selectedIds.length > 0" variant="text" color="error"
+                                @click="confirmIds = [...selectedIds]">
                                 <Icon icon="fluent:delete-16-regular" width="18px" />
-                                <span class="ml-1">削除</span>
+                                <span class="ml-1">{{selectedIds.length}} 件を削除</span>
                             </v-btn>
-                        </v-card-actions>
-                    </v-card>
+                        </div>
+                        <v-sheet color="background-lighten-1" rounded="lg" class="overflow-hidden">
+                            <p v-if="library.clips.length === 0" class="text-body-2 text-center text-text-darken-1 pa-6">
+                                まだ切り抜きがありません。録画再生画面から MP4 に変換できます。
+                            </p>
+                            <article v-for="item in library.clips" :key="item.id" class="video-clips-page__item pa-4">
+                                <div class="d-flex align-start ga-2">
+                                    <v-checkbox-btn v-if="item.state === 'Completed'" v-model="selectedIds" :value="item.id"
+                                        class="flex-grow-0 flex-shrink-0" color="secondary" :aria-label="`${item.filename} を選択`" />
+                                    <div class="video-clips-page__details flex-grow-1">
+                                        <h3 class="text-body-1 font-weight-bold text-break">{{item.filename}}</h3>
+                                        <div class="text-body-2 text-text-darken-1 text-break" v-html="ProgramUtils.decorateProgramInfo({title: item.program_title}, 'title')"></div>
+                                        <div class="text-body-2 mt-2">
+                                            {{VideoClips.formatPosition(item.start_position_ms)}} – {{VideoClips.formatPosition(item.end_position_ms)}}
+                                            <span>（{{VideoClips.formatPosition(item.duration_ms ?? item.end_position_ms - item.start_position_ms)}}）</span>
+                                            <span v-if="item.file_size !== null"> · {{Utils.formatBytes(item.file_size)}}</span>
+                                        </div>
+                                        <div v-if="item.completed_at !== null" class="text-body-2 text-text-darken-1">
+                                            生成 {{dayjs(item.completed_at).format('YYYY/MM/DD HH:mm')}}
+                                        </div>
+                                        <div v-if="item.state === 'Completed' && item.expires_at !== null" class="text-body-2 text-text-darken-1">
+                                            自動削除 {{dayjs(item.expires_at).format('YYYY/MM/DD HH:mm')}}
+                                        </div>
+                                        <div class="text-body-2">{{VideoClips.formatStatus(item)}}</div>
+                                        <v-progress-linear v-if="VideoClips.isProcessing(item)" color="secondary"
+                                            :model-value="VideoClips.progress(item)" />
+                                    </div>
+                                </div>
+                                <div v-if="item.state === 'Completed'" class="d-flex flex-wrap justify-end ga-2 mt-2">
+                                    <v-btn variant="text" color="secondary" @click="saveClip = item">
+                                        <Icon icon="fluent:arrow-download-16-filled" width="18px" />
+                                        <span class="ml-1">保存方法を選ぶ</span>
+                                    </v-btn>
+                                    <v-btn variant="text" color="error" @click="confirmIds = [item.id]">
+                                        <Icon icon="fluent:delete-16-regular" width="18px" />
+                                        <span class="ml-1">削除</span>
+                                    </v-btn>
+                                </div>
+                            </article>
+                        </v-sheet>
+                    </div>
+                    <v-progress-linear v-else-if="isLoading" indeterminate color="secondary" />
                 </div>
-                <v-progress-linear v-else-if="isLoading" indeterminate color="secondary" />
             </div>
         </main>
         <VideoClipSaveDialog v-model="saveClip" />
@@ -187,18 +190,45 @@ onBeforeUnmount(() => {
 <style lang="scss" scoped>
 
 .video-clips-page {
-    width: min(100%, 1000px);
-    min-width: 0;
+    width: 100%;
+    max-width: 1000px;
     margin: 0 auto;
-    padding: 16px 24px 32px;
+    padding: 20px;
 
+    @include smartphone-horizontal {
+        padding: 16px 20px;
+    }
+    @include smartphone-horizontal-short {
+        padding: 16px;
+    }
+    @include smartphone-vertical {
+        padding: 8px 8px 20px;
+    }
+
+    &__wrapper,
     &__details {
         min-width: 0;
     }
 
-    @include smartphone-vertical {
-        padding-inline: 12px;
+    &__header {
+        @include smartphone-vertical {
+            padding-inline: 8px;
+        }
     }
+
+    &__title {
+        font-size: 24px;
+        padding-block: 8px 20px;
+        @include smartphone-vertical {
+            font-size: 22px;
+            padding-bottom: 16px;
+        }
+    }
+
+    &__item + &__item {
+        border-top: 1px solid rgb(var(--v-theme-background-lighten-2));
+    }
+
 }
 
 </style>
