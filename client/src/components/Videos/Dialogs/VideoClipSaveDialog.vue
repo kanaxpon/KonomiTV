@@ -21,14 +21,14 @@
                         <Icon icon="fluent:lock-closed-16-regular" width="18px" />
                         <span class="ml-1">HTTPS で開いてダウンロード</span>
                     </v-btn>
-                    <v-btn v-if="canPrepareShare" color="text" variant="outlined" height="40"
-                        :loading="action === 'prepare' || action === 'share'" :disabled="action !== null"
-                        @click="preparedFile ? share() : prepareShare()">
+                    <v-btn v-if="showShare" color="text" variant="outlined" height="40"
+                        :loading="action === 'share'" :disabled="preparedFile === null || action !== null"
+                        @click="share">
                         <Icon icon="fluent:share-16-regular" width="18px" />
-                        <span class="ml-1">{{preparedFile ? '共有シートを開く' : '共有する動画を準備'}}</span>
+                        <span class="ml-1">{{action === 'prepare' ? '共有ファイルを準備中…' : '共有シートを開く'}}</span>
                     </v-btn>
                 </div>
-                <p v-if="canPrepareShare" class="mt-3 mb-0 text-body-2 text-text-darken-1">
+                <p v-if="showShare" class="mt-3 mb-0 text-body-2 text-text-darken-1">
                     写真へのビデオ保存、ファイルへの保存、AirDrop などは、共有シートで選べる項目を使います。
                 </p>
                 <p v-else class="mt-3 mb-0 text-body-2 text-text-darken-1">
@@ -75,6 +75,7 @@ const canPrepareShare = computed(() => {
         && isHTTPS && isSecureContext && typeof navigator.share === 'function' && typeof navigator.canShare === 'function'
         && navigator.canShare({files: [new File([], current.filename, {type: 'video/mp4'})]});
 });
+const showShare = computed(() => action.value === 'prepare' || preparedFile.value !== null);
 
 function reset() {
     request?.abort();
@@ -82,7 +83,11 @@ function reset() {
     preparedFile.value = null;
     action.value = null;
 }
-watch(clip, reset);
+watch(clip, () => {
+    reset();
+    // ダイアログを開いた時点で取得し、共有ボタンの操作に通信待ちを持ち込まない
+    if (canPrepareShare.value) void prepareShare();
+}, {immediate: true});
 onBeforeUnmount(reset);
 
 function close(open: boolean) {
@@ -106,7 +111,10 @@ async function download() {
     } catch (error) {
         if (!controller.signal.aborted) Message.error(error instanceof Error ? error.message : 'ダウンロードできませんでした。');
     } finally {
-        if (request === controller) reset();
+        if (request === controller) {
+            request = null;
+            action.value = null;
+        }
     }
 }
 
@@ -129,6 +137,10 @@ async function prepareShare() {
         }
         const body = await response.blob();
         if (controller.signal.aborted || clip.value !== current || token !== Utils.getAccessToken()) return;
+        if (body.size !== size) {
+            Message.error('動画を共有できませんでした。通常のダウンロードをお使いください。');
+            return;
+        }
         const file = new File([body], current.filename, {type: 'video/mp4'});
         if (!navigator.canShare({files: [file]})) {
             Message.warning('この動画は共有に対応していません。通常のダウンロードをお使いください。');
@@ -148,17 +160,15 @@ async function prepareShare() {
 async function share() {
     const file = preparedFile.value;
     if (action.value !== null || file === null) return;
-    const current = clip.value;
     action.value = 'share';
     try {
         // 共有ボタンのクリック直後に呼び、先行するネットワーク待ちでユーザー操作の有効性を失わないようにする
         await navigator.share({files: [file]});
-        if (clip.value === current) preparedFile.value = null;
     } catch (error) {
         const cancelled = error instanceof DOMException && error.name === 'AbortError';
-        if (!cancelled && clip.value === current) Message.error('共有シートを開けませんでした。');
+        if (!cancelled && preparedFile.value === file) Message.error('共有シートを開けませんでした。');
     } finally {
-        if (clip.value === current) action.value = null;
+        if (preparedFile.value === file) action.value = null;
     }
 }
 
