@@ -23,11 +23,23 @@ export interface IVideoClip {
     file_size: number | null;
 }
 
+export interface IVideoClipFrame {
+    reference: string;
+    pts: string;
+    position_ms: number;
+    end_ms: number | null;
+    image: string;
+    first: boolean;
+    last: boolean;
+}
+
 export interface IVideoClipCreateRequest {
     start_position_ms: number;
     end_position_ms: number;
     quality: VideoClipQuality;
     filename?: string;
+    start_frame?: string;
+    end_frame?: string;
 }
 
 
@@ -87,9 +99,20 @@ class VideoClips {
         return response.data;
     }
 
+    static async getFrames(videoId: number, positionMs: number, signal: AbortSignal): Promise<IVideoClipFrame[]> {
+        const response = await APIClient.get<IVideoClipFrame[]>(`/videos/${videoId}/clips/frames`, {
+            params: {position_ms: positionMs}, signal,
+        });
+        if (response.type === 'error') {
+            throw VideoClips.getError(response, 'この位置のフレームを取得できませんでした。');
+        }
+        return response.data;
+    }
+
     static async create(videoId: number, request: IVideoClipCreateRequest): Promise<IVideoClip> {
         const response = await APIClient.post<IVideoClip>(`/videos/${videoId}/clips`, request);
         if (response.type === 'error') {
+            if (response.status === 409) throw new Error('フレームの選択が失効しました。開始と終了を指定し直してください。');
             throw VideoClips.getError(response, 'MP4 変換を開始できませんでした。');
         }
         return response.data;

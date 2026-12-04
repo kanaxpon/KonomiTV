@@ -11,7 +11,9 @@
                     <div class="clip-preview overflow-hidden rounded">
                         <canvas ref="previewCanvas" class="clip-preview__canvas" width="640" height="360"
                             aria-label="切り抜きプレビュー" role="img"></canvas>
-                        <span v-if="!hasPreviewFrame" class="clip-preview__placeholder text-caption text-text-darken-1">映像を読み込んでいます…</span>
+                        <img v-if="currentFrame !== null" class="clip-preview__frame"
+                            :src="`data:image/jpeg;base64,${currentFrame.image}`" alt="現在の切り抜きフレーム">
+                        <span v-if="!hasPreviewFrame && currentFrame === null" class="clip-preview__placeholder text-caption text-text-darken-1">映像を読み込んでいます…</span>
                     </div>
                     <div class="clip-editor__controls">
                         <VideoClipTimeline ref="timeline" v-model:selection="timelineRange" v-model:playhead="playheadMs"
@@ -31,14 +33,32 @@
                                 <span class="ml-1">{{previewPlaying ? '一時停止' : '範囲を再生'}}</span>
                             </v-btn>
                         </div>
+                        <div class="d-flex flex-wrap align-center ga-1" role="group" aria-label="コマ送り" @keydown="onFrameKeydown">
+                            <v-btn icon variant="text" color="text" size="44" aria-label="前のフレーム"
+                                :disabled="currentFrame?.first === true || (currentFrame === null && playheadMs === 0)"
+                                @click="stepFrame(-1)">
+                                <Icon icon="fluent:previous-24-regular" width="20px" />
+                            </v-btn>
+                            <v-btn icon variant="text" color="text" size="44" aria-label="次のフレーム"
+                                :disabled="currentFrame?.last === true || (currentFrame === null && playheadMs >= durationMs)"
+                                @click="stepFrame(1)">
+                                <Icon icon="fluent:next-24-regular" width="20px" />
+                            </v-btn>
+                            <v-btn variant="text" color="text" height="44" :disabled="currentFrame === null"
+                                @click="setFrameBoundary(false)">このコマを開始</v-btn>
+                            <v-btn variant="text" color="text" height="44" :disabled="currentFrame?.end_ms == null"
+                                @click="setFrameBoundary(true)">このコマを終了</v-btn>
+                            <span v-if="isFindingFrame" class="text-caption" role="status">映像を取得中…</span>
+                        </div>
                     </div>
                 </v-sheet>
                 <v-row dense>
                     <v-col v-for="boundary in boundaries" :key="boundary.label" cols="12" sm="6">
                         <v-text-field v-model="boundary.text.value" :label="boundary.label"
+                            @update:model-value="clearBoundaryFrame(boundary.end)"
                             variant="outlined" density="comfortable" color="primary" hide-details />
                         <div class="d-flex flex-wrap mt-1">
-                            <v-btn size="small" variant="text" color="text" @click="setCurrentPosition(boundary.text)">
+                            <v-btn size="small" variant="text" color="text" @click="setCurrentPosition(boundary.text, boundary.end)">
                                 <Icon icon="fluent:clock-16-regular" width="16px" />
                                 <span class="ml-1">現在位置を使う</span>
                             </v-btn>
@@ -121,12 +141,12 @@
 </template>
 <script setup lang="ts">
 
-import { computed, onBeforeUnmount, ref, watch, type Ref } from 'vue';
+import { computed, onBeforeUnmount, ref, shallowRef, watch, type Ref } from 'vue';
 
 import VideoClipSaveDialog from '@/components/Videos/Dialogs/VideoClipSaveDialog.vue';
 import VideoClipTimeline from '@/components/Videos/Dialogs/VideoClipTimeline.vue';
 import Message from '@/message';
-import VideoClips, { type IVideoClip, type VideoClipQuality } from '@/services/VideoClips';
+import VideoClips, { type IVideoClip, type IVideoClipFrame, type VideoClipQuality } from '@/services/VideoClips';
 import Videos, { type IRecordedProgram } from '@/services/Videos';
 import useUserStore from '@/stores/UserStore';
 import Utils from '@/utils';
@@ -142,7 +162,7 @@ const emit = defineEmits<{
     seek: [seconds: number];
     preview: [startSeconds: number, endSeconds: number];
     pausePreview: [];
-    exportStart: [];
+    suspendPlayback: [];
 }>();
 const isShown = defineModel<boolean>({required: true});
 const userStore = useUserStore();
@@ -155,7 +175,14 @@ const timelineRange = ref<[number, number]>([0, 0]);
 const spriteUrl = computed(() => Videos.getThumbnailTileURL(props.program.id));
 const startText = ref('');
 const endText = ref('');
-const boundaries = [{label: '開始位置', text: startText}, {label: '終了位置', text: endText}];
+const boundaries = [{label: '開始位置', text: startText, end: false}, {label: '終了位置', text: endText, end: true}];
+const currentFrame = shallowRef<IVideoClipFrame | null>(null);
+const isFindingFrame = ref(false);
+let frameWindow: IVideoClipFrame[] = [];
+let frameRequest: AbortController | null = null;
+let queuedSteps = 0;
+const startFrame = ref<string>();
+const endFrame = ref<string>();
 const quality = ref<VideoClipQuality>('Standard');
 const qualityItems: {title: string; value: VideoClipQuality}[] = [
     {title: '高画質', value: 'High'},
@@ -206,23 +233,29 @@ function parsePosition(text: string): number | null {
 }
 
 function setTimelineRange([start, end]: [number, number]) {
+    if (parsePosition(startText.value) !== start) startFrame.value = undefined;
+    if (parsePosition(endText.value) !== end) endFrame.value = undefined;
     startText.value = VideoClips.formatPosition(start);
     endText.value = VideoClips.formatPosition(end);
 }
 
 function resetRange() {
+    clearFramePreview();
+    startFrame.value = undefined;
+    endFrame.value = undefined;
     const current = Math.round((props.getPlaybackPosition() ?? 0) * 1000);
     const start = Math.max(0, Math.min(current, durationMs.value - 30000));
     setTimelineRange([start, Math.min(start + 30000, durationMs.value)]);
     timeline.value?.center(start);
 }
 
-function setCurrentPosition(target: Ref<string>) {
-    const position = props.getPlaybackPosition();
+function setCurrentPosition(target: Ref<string>, end: boolean) {
+    const position = currentFrame.value ? currentFrame.value.position_ms / 1000 : props.getPlaybackPosition();
     if (position === null) {
         Message.warning('映像の読み込み後に現在位置を指定してください。');
         return;
     }
+    clearBoundaryFrame(end);
     target.value = VideoClips.formatPosition(Math.max(0, Math.min(durationMs.value, Math.round(position * 1000))));
 }
 
@@ -232,9 +265,87 @@ function seek(text: string) {
 }
 
 function seekPosition(ms: number) {
+    clearFramePreview();
     playheadMs.value = ms;
     timeline.value?.center(ms);
     emit('seek', ms / 1000);
+}
+
+function clearBoundaryFrame(end: boolean) {
+    if (end) endFrame.value = undefined;
+    else startFrame.value = undefined;
+}
+
+function clearFramePreview() {
+    frameRequest?.abort();
+    frameRequest = null;
+    frameWindow = [];
+    currentFrame.value = null;
+    queuedSteps = 0;
+    isFindingFrame.value = false;
+}
+
+function setFrameBoundary(end: boolean) {
+    const frame = currentFrame.value;
+    if (frame === null) return;
+    if (end && frame.end_ms !== null) {
+        endText.value = VideoClips.formatPosition(frame.end_ms);
+        endFrame.value = frame.reference;
+    } else if (!end) {
+        startText.value = VideoClips.formatPosition(frame.position_ms);
+        startFrame.value = frame.reference;
+    }
+}
+
+function onFrameKeydown(event: KeyboardEvent) {
+    if (event.isComposing || event.keyCode === 229 || event.defaultPrevented ||
+        event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+    event.preventDefault();
+    event.stopPropagation();
+    void stepFrame(event.key === 'ArrowLeft' ? -1 : 1);
+}
+
+async function stepFrame(direction: -1 | 1) {
+    emit('suspendPlayback');
+    queuedSteps = Math.max(-12, Math.min(12, queuedSteps + direction));
+    if (frameRequest !== null) return;
+    const controller = new AbortController();
+    frameRequest = controller;
+    try {
+        while (queuedSteps !== 0 && !controller.signal.aborted) {
+            const current = currentFrame.value;
+            const index = current === null ? -1 : frameWindow.findIndex((frame) => frame.pts === current.pts);
+            let next = index < 0 ? undefined : frameWindow[index + Math.sign(queuedSteps)];
+            if (next === undefined) {
+                if (queuedSteps < 0 ? current?.first : current?.last) break;
+                isFindingFrame.value = true;
+                const anchor = current?.position_ms ?? playheadMs.value;
+                const frames = await VideoClips.getFrames(props.program.id, anchor, controller.signal);
+                if (controller.signal.aborted) return;
+                frameWindow = frames;
+                const nearest = current === null
+                    ? frames.findLastIndex((frame) => frame.position_ms <= anchor)
+                    : frames.findIndex((frame) => frame.pts === current.pts);
+                if (current !== null && nearest === -1) throw new Error('同じ映像のフレームを確認できませんでした。');
+                if (queuedSteps === 0) break;
+                next = frames[nearest + Math.sign(queuedSteps)] ?? (current === null ? frames[Math.max(0, nearest)] : undefined);
+                if (next === undefined) break;
+            }
+            queuedSteps -= Math.sign(queuedSteps);
+            currentFrame.value = next;
+            playheadMs.value = next.position_ms;
+            timeline.value?.center(playheadMs.value);
+        }
+    } catch (error) {
+        if (!controller.signal.aborted) showError(error, 'この位置のフレームを取得できませんでした。');
+    } finally {
+        if (frameRequest === controller) {
+            frameRequest = null;
+            queuedSteps = 0;
+            isFindingFrame.value = false;
+        }
+    }
 }
 
 function preview() {
@@ -243,6 +354,7 @@ function preview() {
         return;
     }
     if (range.value === null) return;
+    clearFramePreview();
     playheadMs.value = range.value[0];
     timeline.value?.center(playheadMs.value);
     emit('preview', range.value[0] / 1000, range.value[1] / 1000);
@@ -281,7 +393,10 @@ watch(isShown, (shown, _, onCleanup) => {
         frame = requestAnimationFrame(draw);
     };
     frame = requestAnimationFrame(draw);
-    onCleanup(() => cancelAnimationFrame(frame));
+    onCleanup(() => {
+        cancelAnimationFrame(frame);
+        clearFramePreview();
+    });
 });
 
 function isCurrentAccount(token: string | null): boolean {
@@ -352,12 +467,14 @@ async function startClip() {
     if (range.value === null || isStarting.value || hasActiveClip.value) return;
     const token = Utils.getAccessToken();
     const [start, end] = range.value;
-    emit('exportStart');
+    emit('suspendPlayback');
     isStarting.value = true;
     try {
         const clip = await VideoClips.create(props.program.id, {
             start_position_ms: start,
             end_position_ms: end,
+            start_frame: startFrame.value,
+            end_frame: endFrame.value,
             quality: quality.value,
             filename: filename.value.trim() || undefined,
         });
@@ -434,6 +551,15 @@ async function cancelClip(clip: IVideoClip) {
         display: block;
         width: 100%;
         aspect-ratio: 16 / 9;
+    }
+
+    &__frame {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        object-fit: contain;
+        background: #000;
     }
 
     &__placeholder {

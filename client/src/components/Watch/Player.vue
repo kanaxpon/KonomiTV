@@ -48,7 +48,7 @@
         <VideoClipDialog v-if="canShowClip" :key="playerStore.recorded_program.id" v-model="isClipDialogShown"
             :program="playerStore.recorded_program" :get-playback-position="getPlaybackPosition"
             :get-preview-video="getCurrentVideo" :preview-playing="isClipPreviewPlaying"
-            @seek="seekClipPosition" @preview="previewClip" @pause-preview="pauseClipPreview" @export-start="pauseClipForExport" />
+            @seek="seekClipPosition" @preview="previewClip" @pause-preview="pauseClipPreview" @suspend-playback="suspendClipPlayback" />
     </div>
 </template>
 <script setup lang="ts">
@@ -107,7 +107,7 @@ const pauseClipPreview = () => {
     getCurrentVideo()?.pause();
 };
 
-const pauseClipForExport = () => {
+const suspendClipPlayback = () => {
     stopClipPreview?.();
     getCurrentVideo()?.pause();
     playerStore.event_emitter.emit('PauseClipPlayback', undefined);
@@ -176,7 +176,7 @@ watch([canShowClip, () => playerStore.recorded_program.id], () => {
 });
 watch(isClipDialogShown, (shown, _, onCleanup) => {
     if (!shown) {
-        pauseClipForExport();
+        suspendClipPlayback();
         return;
     }
     const root = dplayerRoot.value;
