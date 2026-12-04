@@ -132,13 +132,14 @@ onBeforeUnmount(() => {
     }
 
     &__select {
+        grid-area: 1 / 1;
         --v-selection-control-size: 44px;
         width: 44px;
     }
 
     &__thumbnail {
         position: relative;
-        grid-column: 2;
+        grid-area: 1 / 2;
         width: 180px;
         aspect-ratio: 16 / 9;
         border-radius: 4px;
