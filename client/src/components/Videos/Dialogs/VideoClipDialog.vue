@@ -13,50 +13,42 @@
                             aria-label="切り抜きプレビュー" role="img"></canvas>
                         <video v-show="isPreviewVisible" ref="rangeVideo" class="clip-preview__frame" playsinline
                             disableremoteplayback preload="none" aria-label="範囲プレビュー"
-                            @playing="onPreviewPlaying" @waiting="onPreviewWaiting" @pause="pauseRangePreview"
+                            @playing="onPreviewPlaying" @waiting="onPreviewWaiting" @pause="onPreviewPause"
                             @timeupdate="updateRangePosition" @ended="pauseRangePreview" @error="onPreviewError"></video>
                         <img v-if="currentFrame !== null" class="clip-preview__frame"
                             :src="`data:image/jpeg;base64,${currentFrame.image}`" alt="現在の切り抜きフレーム">
                         <span v-if="!hasPreviewFrame && currentFrame === null && !isPreviewVisible" class="clip-preview__placeholder text-caption text-text-darken-1">映像を読み込んでいます…</span>
                     </div>
-                    <div class="clip-editor__controls">
-                        <VideoClipTimeline ref="timeline" v-model:selection="timelineRange" v-model:playhead="playheadMs"
-                            :duration-ms="durationMs" :sprite-url="spriteUrl" :tile="program.recorded_video.thumbnail_info?.tile ?? null"
-                            :format-position="VideoClips.formatPosition" @update:selection="setTimelineRange"
-                            @interact="pauseRangePreview()" @seek="seekPosition" />
-                        <div class="d-flex flex-wrap ga-2 text-caption clip-editor__times" aria-label="切り抜き範囲の時刻">
-                            <span>開始 {{VideoClips.formatPosition(timelineRange[0])}}</span>
-                            <span>終了 {{VideoClips.formatPosition(timelineRange[1])}}</span>
-                            <span v-if="range !== null">長さ {{VideoClips.formatPosition(range[1] - range[0])}}</span>
-                        </div>
-                        <div class="d-flex flex-wrap align-center ga-1" role="group" aria-label="プレビュー操作" @keydown="onFrameKeydown">
-                            <span class="text-body-2 mr-auto">再生位置 {{VideoClips.formatPosition(playheadMs)}}</span>
-                            <v-btn variant="text" color="text" height="44" :disabled="range === null && !previewPlaying"
-                                @click="preview">
-                                <Icon :icon="previewPlaying ? 'fluent:pause-16-regular' : 'fluent:play-16-regular'" width="18px" />
-                                <span class="ml-1">{{previewPlaying ? '一時停止' : '範囲を再生'}}</span>
-                            </v-btn>
-                            <v-btn variant="text" color="text" height="44" aria-label="前のフレーム"
-                                :disabled="currentFrame?.first === true || (currentFrame === null && playheadMs === 0)"
-                                @click="stepFrame(-1)">
-                                <Icon icon="fluent:chevron-left-16-regular" width="18px" />
-                                <span class="ml-1">−1コマ</span>
-                            </v-btn>
-                            <v-btn variant="text" color="text" height="44" aria-label="次のフレーム"
-                                :disabled="currentFrame?.last === true || (currentFrame === null && playheadMs >= durationMs)"
-                                @click="stepFrame(1)">
-                                <Icon icon="fluent:chevron-right-16-regular" width="18px" />
-                                <span class="ml-1">＋1コマ</span>
-                            </v-btn>
-                        </div>
-                        <div class="d-flex flex-wrap align-center ga-1" role="group" aria-label="コマを範囲に設定">
-                            <v-btn variant="text" color="text" height="44" :disabled="currentFrame === null"
-                                @click="setFrameBoundary(false)">このコマを開始</v-btn>
-                            <v-btn variant="text" color="text" height="44" :disabled="currentFrame?.end_ms == null"
-                                @click="setFrameBoundary(true)">このコマを終了</v-btn>
-                            <span v-if="isFindingFrame || isPreviewLoading" class="text-caption" role="status">映像を取得中…</span>
-                        </div>
+                    <div class="text-center text-body-2 mt-2 clip-editor__times">
+                        再生位置 {{VideoClips.formatPosition(playheadMs)}}
                     </div>
+                    <div class="d-flex flex-wrap justify-center align-center mb-2" role="group" aria-label="プレビュー操作"
+                        @keydown="onFrameKeydown">
+                        <v-btn variant="text" color="text" height="44" class="px-2" aria-label="前のフレーム"
+                            :disabled="currentFrame?.first === true || (currentFrame === null && playheadMs === 0)"
+                            @click="stepFrame(-1)">
+                            <Icon icon="fluent:chevron-left-16-regular" width="18px" />
+                            <span class="ml-1">−1コマ</span>
+                        </v-btn>
+                        <v-btn variant="text" color="text" height="44" class="px-2" :disabled="range === null && !previewPlaying"
+                            @click="preview">
+                            <Icon :icon="previewPlaying ? 'fluent:pause-16-regular' : 'fluent:play-16-regular'" width="18px" />
+                            <span class="ml-1">{{previewPlaying ? '一時停止' : '範囲を再生'}}</span>
+                        </v-btn>
+                        <v-btn variant="text" color="text" height="44" class="px-2" aria-label="次のフレーム"
+                            :disabled="currentFrame?.last === true || (currentFrame === null && playheadMs >= durationMs)"
+                            @click="stepFrame(1)">
+                            <Icon icon="fluent:chevron-right-16-regular" width="18px" />
+                            <span class="ml-1">＋1コマ</span>
+                        </v-btn>
+                    </div>
+                    <div v-if="isFindingFrame || isPreviewLoading" class="text-center text-caption mb-2" role="status">
+                        映像を取得中…
+                    </div>
+                    <VideoClipTimeline ref="timeline" v-model:selection="timelineRange" v-model:playhead="playheadMs"
+                        :duration-ms="durationMs" :sprite-url="spriteUrl" :tile="program.recorded_video.thumbnail_info?.tile ?? null"
+                        :format-position="VideoClips.formatPosition" @update:selection="setTimelineRange"
+                        @interact="pauseRangePreview()" @seek="seekPosition" />
                 </v-sheet>
                 <v-row dense>
                     <v-col v-for="boundary in boundaries" :key="boundary.label" cols="12" sm="6">
@@ -64,9 +56,10 @@
                             @update:model-value="clearBoundaryFrame(boundary.end)"
                             variant="outlined" density="comfortable" color="primary" hide-details />
                         <div class="d-flex flex-wrap mt-1">
-                            <v-btn size="small" variant="text" color="text" @click="setCurrentPosition(boundary.text, boundary.end)">
+                            <v-btn size="small" variant="text" color="text" @click="setCurrentPosition(boundary.end)">
                                 <Icon icon="fluent:clock-16-regular" width="16px" />
-                                <span class="ml-1">現在位置を使う</span>
+                                <span class="ml-1">{{currentFrame !== null && (!boundary.end || currentFrame.end_ms !== null)
+                                    ? (boundary.end ? 'このコマを終了' : 'このコマを開始') : '現在位置を使う'}}</span>
                             </v-btn>
                             <v-btn size="small" variant="text" color="text"
                                 :disabled="parsePosition(boundary.text.value) === null" @click="seek(boundary.text.value)">
@@ -78,6 +71,9 @@
                 </v-row>
                 <div class="d-flex flex-wrap align-center mt-1">
                     <span v-if="range === null" class="text-body-2 text-error">開始位置と終了位置を録画の範囲内で指定してください。</span>
+                    <span v-else class="text-body-2 clip-editor__times">
+                        切り抜き時間 {{VideoClips.formatPosition(range[1] - range[0])}}
+                    </span>
                     <v-spacer />
                     <v-btn size="small" variant="text" color="text" @click="resetRange">
                         <Icon icon="fluent:arrow-reset-20-filled" width="16px" />
@@ -101,8 +97,13 @@
                         <span class="ml-1">再読み込み</span>
                     </v-btn>
                 </v-alert>
-                <v-list v-if="clips.length > 0" class="mt-3 rounded-lg" bg-color="background-lighten-1" density="compact">
-                    <v-list-item v-for="clip in clips" :key="clip.id" class="px-3">
+                <v-btn v-if="completedClipCount > 0" block variant="text" color="text" class="mt-3 justify-start"
+                    :aria-expanded="showCompletedClips" @click="showCompletedClips = !showCompletedClips">
+                    <Icon :icon="showCompletedClips ? 'fluent:chevron-up-16-regular' : 'fluent:chevron-down-16-regular'" width="16px" />
+                    <span class="ml-1">書き出し済み動画 ({{completedClipCount}})</span>
+                </v-btn>
+                <v-list v-if="visibleClips.length > 0" class="mt-3 rounded-lg" bg-color="background-lighten-1" density="compact">
+                    <v-list-item v-for="clip in visibleClips" :key="clip.id" class="px-3">
                         <div class="d-flex flex-wrap align-center ga-2 py-2">
                             <div class="clip-job-details flex-grow-1">
                                 <div class="text-body-2">{{clip.filename}}</div>
@@ -115,7 +116,7 @@
                                     :aria-label="`MP4 変換の進捗 ${Math.floor(VideoClips.progress(clip))}%`" />
                             </div>
                             <v-btn v-if="clip.state === 'Completed'" size="small" variant="text" color="secondary"
-                                @click="saveClip = clip">
+                                @click="saveClipHeading = 'MP4 の保存'; saveClip = clip">
                                 <Icon icon="fluent:arrow-download-16-filled" width="16px" />
                                 <span class="ml-1">保存方法を選ぶ</span>
                             </v-btn>
@@ -143,12 +144,12 @@
             </v-card-actions>
         </v-card>
     </v-dialog>
-    <VideoClipSaveDialog v-model="saveClip" heading="MP4 の書き出しが完了しました" show-library-link />
+    <VideoClipSaveDialog v-model="saveClip" :heading="saveClipHeading" show-library-link />
 </template>
 <script setup lang="ts">
 
 import Hls from 'hls.js';
-import { computed, onBeforeUnmount, ref, shallowRef, watch, type Ref } from 'vue';
+import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 
 import VideoClipSaveDialog from '@/components/Videos/Dialogs/VideoClipSaveDialog.vue';
 import VideoClipTimeline from '@/components/Videos/Dialogs/VideoClipTimeline.vue';
@@ -205,6 +206,10 @@ const qualityItems: {title: string; value: VideoClipQuality}[] = [
 ];
 const filename = ref('');
 const clips = ref<IVideoClip[]>([]);
+const showCompletedClips = ref(false);
+const completedClipCount = computed(() => clips.value.filter((clip) => clip.state === 'Completed').length);
+const visibleClips = computed(() => clips.value.filter((clip) => showCompletedClips.value || clip.state !== 'Completed'));
+const saveClipHeading = ref('MP4 の保存');
 const saveClip = ref<IVideoClip | null>(null);
 const isLoading = ref(true);
 const isStarting = ref(false);
@@ -266,7 +271,13 @@ function resetRange() {
     timeline.value?.center(start);
 }
 
-function setCurrentPosition(target: Ref<string>, end: boolean) {
+function setCurrentPosition(end: boolean) {
+    // コマ送りで取得した参照を優先し、表示上のミリ秒への丸めで書き出し位置が変わらないようにする
+    if (currentFrame.value !== null && (!end || currentFrame.value.end_ms !== null)) {
+        setFrameBoundary(end);
+        return;
+    }
+    const target = end ? endText : startText;
     const position = currentFrame.value !== null || isPreviewVisible.value
         ? playheadMs.value / 1000 : props.getPlaybackPosition();
     if (position === null) {
@@ -385,7 +396,6 @@ function disposeRangePreview() {
     previewHls?.destroy();
     previewHls = null;
     if (rangeVideo.value?.hasAttribute('src')) {
-        delete rangeVideo.value.dataset.sessionId;
         rangeVideo.value.removeAttribute('src');
         rangeVideo.value.load();
     }
@@ -414,6 +424,11 @@ function onPreviewPlaying() {
     tick();
 }
 
+function onPreviewPause() {
+    // ソース切り替え前にキューへ入った pause イベントを、新しい再生に適用しない
+    if (rangeVideo.value?.paused) pauseRangePreview();
+}
+
 function onPreviewWaiting() {
     if (previewPlaying.value) isPreviewLoading.value = true;
 }
@@ -434,41 +449,50 @@ function preview() {
     emit('suspendPlayback');
     frameRequest?.abort();
     const [start, end] = range.value.map((ms) => ms / 1000);
+    // 同じ番号のセグメントでも、別のキーフレームからエンコードを開始すると音声・映像の先頭 PTS が異なる。
+    // 再生を続けるために取得が必要なら、以前の MediaSource に別の時刻基準のデータを追加せず、新しいセッションを使う。
+    const fullyBuffered = previewHls !== null && Array.from({length: video.buffered.length}, (_, index) => index)
+        .some((index) => video.buffered.start(index) <= start && end <= video.buffered.end(index));
+    if (!fullyBuffered) disposeRangePreview();
     previewEnd = end;
     previewPlaying.value = true;
     isPreviewLoading.value = true;
     const run = ++previewRun;
-    const path = `/streams/video/${props.program.id}/360p`;
-    // 元の視聴セッションと独立させ、既存の HLS と 360p プロファイルで必要なセグメントだけ取得する
-    const sessionId = video.dataset.sessionId ?? `clip-preview-${crypto.randomUUID()}`;
-    video.dataset.sessionId = sessionId;
-    const query = `session_id=${sessionId}`;
-    if (previewHls === null && !video.hasAttribute('src')) {
-        const url = `${Utils.api_base_url}${path}/playlist?${query}`;
-        if (Hls.isSupported()) {
-            const hls = new Hls({startPosition: start, maxBufferLength: 4, maxMaxBufferLength: 6, backBufferLength: 12});
-            previewHls = hls;
-            hls.on(Hls.Events.ERROR, (_, error) => { if (error.fatal) onPreviewError(); });
-            hls.loadSource(url);
-            hls.attachMedia(video);
-        } else {
-            video.src = `${url}#t=${start}`;
-        }
+    if (fullyBuffered) {
+        video.currentTime = start;
     } else {
-        const buffered = Array.from({length: video.buffered.length}, (_, index) => index)
-            .some((index) => video.buffered.start(index) <= start && start < video.buffered.end(index));
-        if (video.readyState > 0) video.currentTime = start;
-        previewHls?.startLoad(buffered ? -1 : start);
+        startRangeStream(video, start);
     }
     playheadMs.value = Math.round(start * 1000);
     timeline.value?.center(playheadMs.value);
-    previewKeepAlive = window.setInterval(() => { void APIClient.put(`${path}/keep-alive?${query}`); }, 5000);
     void video.play().catch(() => { if (run === previewRun) onPreviewError(); });
+}
+
+function startRangeStream(video: HTMLVideoElement, start: number) {
+    const path = `/streams/video/${props.program.id}/360p`;
+    // 元の視聴セッションと独立させ、既存の HLS と 360p プロファイルで必要なセグメントだけ取得する
+    const query = `session_id=clip-preview-${crypto.randomUUID()}`;
+    const url = `${Utils.api_base_url}${path}/playlist?${query}`;
+    if (Hls.isSupported()) {
+        const hls = new Hls({startPosition: start, maxBufferLength: 4, maxMaxBufferLength: 6, backBufferLength: 12});
+        previewHls = hls;
+        hls.on(Hls.Events.ERROR, (_, error) => {
+            if (previewHls === hls && error.fatal) onPreviewError();
+        });
+        hls.loadSource(url);
+        hls.attachMedia(video);
+    } else {
+        video.src = `${url}#t=${start}`;
+    }
+    previewKeepAlive = window.setInterval(() => { void APIClient.put(`${path}/keep-alive?${query}`); }, 5000);
 }
 
 // プレビュー再生を始めるまでは、既存プレイヤーがデコード済みの映像を表示する
 watch(isShown, (shown, _, onCleanup) => {
-    if (!shown) return;
+    if (!shown) {
+        showCompletedClips.value = false;
+        return;
+    }
     hasPreviewFrame.value = false;
     playheadMs.value = Math.max(0, Math.min(durationMs.value, Math.round((props.getPlaybackPosition() ?? 0) * 1000)));
     let frame: number;
@@ -533,6 +557,7 @@ watch([isShown, refreshKey], ([shown], _, onCleanup) => {
                     if (old === undefined || !VideoClips.isProcessing(old)) continue;
                     if (clip.state === 'Completed') {
                         Message.success('MP4 の変換が完了しました。');
+                        saveClipHeading.value = 'MP4 の書き出しが完了しました';
                         saveClip.value = clip;
                     }
                     if (clip.state === 'Failed') Message.error(VideoClips.getFailureMessage(clip));
@@ -626,10 +651,6 @@ async function cancelClip(clip: IVideoClip) {
         grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
         align-items: start;
         gap: 12px;
-    }
-
-    &__controls {
-        min-width: 0;
     }
 
     &__times {
