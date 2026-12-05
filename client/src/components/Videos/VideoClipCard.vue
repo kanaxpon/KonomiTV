@@ -32,10 +32,10 @@
                 </div>
                 <div class="d-flex flex-wrap ga-sm-3 text-caption text-text-darken-1">
                     <span v-if="clip.completed_at || clip.created_at">
-                        生成 {{dayjs(clip.completed_at ?? clip.created_at).format('YYYY/MM/DD HH:mm')}}
+                        書き出し日時 {{dayjs(clip.completed_at ?? clip.created_at).format('YYYY/MM/DD HH:mm')}}
                     </span>
                     <span v-if="clip.state === 'Completed' && clip.expires_at">
-                        自動削除 {{dayjs(clip.expires_at).format('YYYY/MM/DD HH:mm')}}
+                        保存期限 {{dayjs(clip.expires_at).format('YYYY/MM/DD HH:mm')}}
                     </span>
                 </div>
                 <div v-if="clip.state !== 'Completed'" class="text-caption mt-1">{{VideoClips.formatStatus(clip)}}</div>
@@ -45,10 +45,10 @@
         </div>
         <div class="d-flex video-clip-card__actions">
             <v-btn v-if="clip.state === 'Completed'" variant="text" color="secondary" height="44"
-                class="video-clip-card__save" aria-label="保存方法を選ぶ" v-ftooltip.bottom="'保存方法を選ぶ'"
+                class="video-clip-card__save" aria-label="動画を保存" v-ftooltip.bottom="'動画を保存'"
                 @click="$emit('save')">
                 <Icon icon="fluent:arrow-download-16-filled" width="18px" />
-                <span class="ml-1 video-clip-card__save-label">保存方法を選ぶ</span>
+                <span class="ml-1 video-clip-card__save-label">動画を保存</span>
             </v-btn>
             <v-menu location="bottom end">
                 <template #activator="{props}">
@@ -59,7 +59,7 @@
                 <v-list density="compact" bg-color="background-lighten-1">
                     <v-list-item v-if="clip.state === 'Completed'" @click="$emit('save')">
                         <template #prepend><Icon icon="fluent:arrow-download-16-regular" width="20px" /></template>
-                        <v-list-item-title class="ml-3">保存方法を選ぶ</v-list-item-title>
+                        <v-list-item-title class="ml-3">動画を保存</v-list-item-title>
                     </v-list-item>
                     <v-list-item v-if="clip.state === 'Completed'" @click="$emit('play')">
                         <template #prepend><Icon icon="fluent:play-20-regular" width="20px" /></template>

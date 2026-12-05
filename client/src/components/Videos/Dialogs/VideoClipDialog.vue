@@ -69,13 +69,13 @@
                             <v-btn size="small" class="clip-setting-button" variant="text" color="text" @click="setCurrentPosition(boundary.end)">
                                 <Icon icon="fluent:clock-16-regular" width="16px" />
                                 <span class="ml-1">{{currentFrame !== null && (!boundary.end || currentFrame.end_ms !== null)
-                                    ? (boundary.end ? 'このコマを終了' : 'このコマを開始') : '現在位置を使う'}}</span>
+                                    ? (boundary.end ? '終了点に設定' : '開始点に設定') : '現在位置を使う'}}</span>
                             </v-btn>
-                            <v-btn size="small" class="clip-setting-button" variant="text" color="text" aria-label="この位置へ移動"
-                                v-ftooltip.bottom="'この位置へ移動'" :disabled="parsePosition(boundary.text.value) === null"
+                            <v-btn size="small" class="clip-setting-button" variant="text" color="text" aria-label="この位置を確認"
+                                v-ftooltip.bottom="'この位置を確認'" :disabled="parsePosition(boundary.text.value) === null"
                                 @click="seek(boundary.text.value)">
                                 <Icon icon="fluent:arrow-enter-16-regular" width="16px" />
-                                <span class="ml-1 clip-boundaries__seek-label">この位置へ移動</span>
+                                <span class="ml-1 clip-boundaries__seek-label">この位置を確認</span>
                             </v-btn>
                         </div>
                     </div>
@@ -117,18 +117,18 @@
                                 <v-progress-linear v-if="VideoClips.isProcessing(clip)" class="mt-1"
                                     color="secondary" rounded :model-value="VideoClips.progress(clip)"
                                     :indeterminate="clip.state === 'Finalizing' || clip.state === 'Cancelling'"
-                                    :aria-label="`MP4 変換の進捗 ${Math.floor(VideoClips.progress(clip))}%`" />
+                                    :aria-label="`書き出しの進捗 ${Math.floor(VideoClips.progress(clip))}%`" />
                             </div>
                             <v-btn v-if="clip.state === 'Completed'" size="small" variant="text" color="secondary"
-                                @click="saveClipHeading = 'MP4 の保存'; saveClip = clip">
+                                @click="saveClipHeading = '切り抜き動画を保存'; saveClip = clip">
                                 <Icon icon="fluent:arrow-download-16-filled" width="16px" />
-                                <span class="ml-1">保存方法を選ぶ</span>
+                                <span class="ml-1">動画を保存</span>
                             </v-btn>
                             <v-btn v-else-if="clip.state === 'Running' || clip.state === 'Finalizing'"
                                 size="small" variant="text" color="text" :loading="pendingClipId === clip.id"
                                 :disabled="pendingClipId !== null" @click="cancelClip(clip)">
                                 <Icon icon="fluent:dismiss-16-filled" width="16px" />
-                                <span class="ml-1">変換をキャンセル</span>
+                                <span class="ml-1">書き出しをキャンセル</span>
                             </v-btn>
                         </div>
                     </v-list-item>
@@ -143,7 +143,7 @@
                 <v-btn class="px-3" height="44" color="secondary" variant="flat" :loading="isStarting"
                     :disabled="isLoading || loadError !== null || range === null || hasActiveClip" @click="startClip">
                     <Icon icon="fluent:cut-24-regular" width="18px" height="18px" />
-                    <span class="ml-1">MP4 に変換</span>
+                    <span class="ml-1">MP4に書き出す</span>
                 </v-btn>
             </v-card-actions>
         </v-card>
@@ -242,7 +242,7 @@ const clips = ref<IVideoClip[]>([]);
 const showCompletedClips = ref(false);
 const completedClipCount = computed(() => clips.value.filter((clip) => clip.state === 'Completed').length);
 const visibleClips = computed(() => clips.value.filter((clip) => showCompletedClips.value || clip.state !== 'Completed'));
-const saveClipHeading = ref('MP4 の保存');
+const saveClipHeading = ref('切り抜き動画を保存');
 const saveClip = ref<IVideoClip | null>(null);
 const isLoading = ref(true);
 const isStarting = ref(false);
@@ -603,12 +603,12 @@ watch([isShown, refreshKey], ([shown], _, onCleanup) => {
                     const old = clips.value.find((item) => item.id === clip.id);
                     if (old === undefined || !VideoClips.isProcessing(old)) continue;
                     if (clip.state === 'Completed') {
-                        Message.success('MP4 の変換が完了しました。');
-                        saveClipHeading.value = 'MP4 の書き出しが完了しました';
+                        Message.success('MP4の書き出しが完了しました。');
+                        saveClipHeading.value = 'MP4の書き出しが完了しました';
                         saveClip.value = clip;
                     }
                     if (clip.state === 'Failed') Message.error(VideoClips.getFailureMessage(clip));
-                    if (clip.state === 'Cancelled') Message.info('変換をキャンセルしました。');
+                    if (clip.state === 'Cancelled') Message.info('書き出しをキャンセルしました。');
                 }
                 clips.value = updated;
                 loadError.value = null;
@@ -656,10 +656,10 @@ async function startClip() {
         if (!isCurrentAccount(token)) return;
         clipsRevision++;
         clips.value = [clip, ...clips.value.filter((item) => item.id !== clip.id)];
-        Message.info('MP4 の変換を開始しました。');
+        Message.info('MP4の書き出しを開始しました。');
         refreshKey.value++;
     } catch (error) {
-        if (isCurrentAccount(token)) showError(error, 'MP4 変換を開始できませんでした。');
+        if (isCurrentAccount(token)) showError(error, '書き出しを開始できませんでした。');
     } finally {
         isStarting.value = false;
     }
@@ -682,7 +682,7 @@ async function cancelClip(clip: IVideoClip) {
         }
         refreshKey.value++;
     } catch (error) {
-        if (isCurrentAccount(token)) showError(error, 'MP4 変換をキャンセルできませんでした。');
+        if (isCurrentAccount(token)) showError(error, '書き出しをキャンセルできませんでした。');
     } finally {
         pendingClipId.value = null;
     }

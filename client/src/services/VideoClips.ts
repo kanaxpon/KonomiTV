@@ -83,11 +83,11 @@ class VideoClips {
 
     static formatStatus(clip: IVideoClip): string {
         switch (clip.state) {
-            case 'Running': return `MP4 に変換しています... ${Math.floor(VideoClips.progress(clip))}%`;
-            case 'Finalizing': return 'MP4 を確認しています...';
-            case 'Cancelling': return '変換をキャンセルしています...';
-            case 'Cancelled': return '変換をキャンセルしました。';
-            case 'Completed': return '保存できます。';
+            case 'Running': return `MP4に書き出し中… ${Math.floor(VideoClips.progress(clip))}%`;
+            case 'Finalizing': return '書き出したMP4を確認中…';
+            case 'Cancelling': return '書き出しをキャンセル中…';
+            case 'Cancelled': return '書き出しをキャンセルしました。';
+            case 'Completed': return '書き出し済み';
             case 'Failed': return VideoClips.getFailureMessage(clip);
         }
     }
@@ -119,7 +119,7 @@ class VideoClips {
         const response = await APIClient.post<IVideoClip>(`/videos/${videoId}/clips`, request);
         if (response.type === 'error') {
             if (response.status === 409) throw new Error('フレームの選択が失効しました。開始と終了を指定し直してください。');
-            throw VideoClips.getError(response, 'MP4 変換を開始できませんでした。');
+            throw VideoClips.getError(response, '書き出しを開始できませんでした。');
         }
         return response.data;
     }
@@ -127,7 +127,7 @@ class VideoClips {
     static async cancel(clip: IVideoClip): Promise<IVideoClip> {
         const response = await APIClient.delete<IVideoClip>(`/videos/${clip.video_id}/clips/${clip.id}`);
         if (response.type === 'error') {
-            throw VideoClips.getError(response, 'MP4 変換をキャンセルできませんでした。');
+            throw VideoClips.getError(response, '書き出しをキャンセルできませんでした。');
         }
         return response.data;
     }
@@ -136,7 +136,7 @@ class VideoClips {
         const path = `/videos/${clip.video_id}/clips/${clip.id}/download`;
         const response = await APIClient.post<void>(path, undefined, {signal});
         if (response.type === 'error') {
-            throw VideoClips.getError(response, 'MP4 をダウンロードできませんでした。');
+            throw VideoClips.getError(response, 'MP4をダウンロードできませんでした。');
         }
         // Cookie 発行後、ブラウザーの添付ダウンロードへ引き継ぐ
         return Utils.api_base_url + path;
@@ -152,7 +152,7 @@ class VideoClips {
     static async authorizePlayback(clip: IVideoClip, signal: AbortSignal): Promise<string> {
         const path = `/videos/${clip.video_id}/clips/${clip.id}/playback`;
         const response = await APIClient.post<void>(path, undefined, {signal});
-        if (response.type === 'error') throw VideoClips.getError(response, 'MP4 を再生できませんでした。');
+        if (response.type === 'error') throw VideoClips.getError(response, 'MP4を再生できませんでした。');
         return Utils.api_base_url + path;
     }
 
@@ -161,9 +161,9 @@ class VideoClips {
             return 'サーバーの空き容量が不足しています。';
         }
         if (clip.error_code === 'TimedOut') {
-            return 'MP4 変換が時間内に完了しませんでした。';
+            return '書き出しが時間内に完了しませんでした。';
         }
-        return 'MP4 に変換できませんでした。範囲を調整してお試しください。';
+        return 'MP4に書き出せませんでした。範囲を調整してお試しください。';
     }
 
     private static getError(response: IErrorResponse, fallback: string): Error {
@@ -171,7 +171,7 @@ class VideoClips {
             case 401: return new Error('切り抜きを使うにはログインしてください。');
             case 404: return new Error('録画または切り抜きが見つかりません。');
             case 422: return new Error('録画の状態と切り抜き範囲を確認してください。');
-            case 429: return new Error('サーバーで別の MP4 を変換中です。完了してからお試しください。');
+            case 429: return new Error('サーバーで別の動画をMP4に書き出し中です。完了してからお試しください。');
             case 507: return new Error('サーバーの空き容量が不足しています。');
             default: return new Error(fallback);
         }

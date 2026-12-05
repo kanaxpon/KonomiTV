@@ -38,7 +38,7 @@
                         </div>
                         <v-sheet color="background-lighten-1" rounded="lg" class="overflow-hidden">
                             <p v-if="library.clips.length === 0" class="text-body-2 text-center text-text-darken-1 pa-6">
-                                まだ切り抜きがありません。録画再生画面から MP4 に変換できます。
+                                まだ切り抜きがありません。録画再生画面から MP4に書き出せます。
                             </p>
                             <VideoClipCard v-for="item in sortedClips" :key="item.id" :clip="item"
                                 :selected="selectedIds.includes(item.id)" class="video-clips-page__item"
