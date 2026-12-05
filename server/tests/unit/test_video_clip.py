@@ -7,13 +7,19 @@ from typing import Literal
 from unittest.mock import Mock
 from uuid import uuid4
 
+import anyio
 import pytest
 
 from app.constants import LIBRARY_PATH
 from app.models.RecordedProgram import RecordedProgram
 from app.schemas import VideoClip, VideoClipCreateRequest
 from app.streams import VideoClipJobs
-from app.streams.VideoClipEncodingTask import ClipMediaInfo, VideoClipEncodingTask
+from app.streams.VideoClipEncodingTask import (
+    ClipMediaInfo,
+    VideoClipEncodingError,
+    VideoClipEncodingTask,
+)
+from app.streams.VideoClipFrames import GetClipFrames, ResolveClipFrame
 
 
 @pytest.mark.parametrize(('container_format', 'dual_mono', 'empty_audio_pid'), [
@@ -107,6 +113,44 @@ async def test_clip_preserves_requested_frames_and_audio(
                for offset in range(0, len(frames), 3))
 
 
+    if container_format == 'MPEG-4':
+        # 同じフレームを両端に指定すると、そのフレームを1枚だけ出力する。
+        program.id = 1
+        program.recorded_video.duration = 36
+        program.recorded_video.video_frame_rate = 25
+        path = anyio.Path(source)
+        window = await GetClipFrames(program, path, 1, 14240)
+        chosen = next(frame for frame in window if frame.position_ms == 14240)
+        assert chosen.end_ms == 14280
+        assert await GetClipFrames(program, path, 1, 14240) == window
+        assert not any(frame.first or frame.last for frame in window)
+        before = window[0]
+        backward = await GetClipFrames(program, path, 1, before.position_ms, -1, before.pts)
+        index = next(i for i, frame in enumerate(backward) if frame.pts == before.pts)
+        assert index > 0 and backward[index - 1].end_ms == before.position_ms
+        after = window[-1]
+        forward = await GetClipFrames(program, path, 1, after.position_ms, 1, after.pts)
+        index = next(i for i, frame in enumerate(forward) if frame.pts == after.pts)
+        assert forward[index + 1].position_ms == after.end_ms
+        first = await GetClipFrames(program, path, 1, 0, -1)
+        last = await GetClipFrames(program, path, 1, 36000, 1)
+        assert first[0].first and first[0].position_ms == 0
+        assert last[-1].last and last[-1].position_ms == 35960
+        with pytest.raises(VideoClipEncodingError, match='FrameReferenceExpired'):
+            await ResolveClipFrame(chosen.reference, program, path, 2, 14240, False)
+        frame_start = await ResolveClipFrame(chosen.reference, program, path, 1, 14240, False)
+        frame_end = await ResolveClipFrame(chosen.reference, program, path, 1, 14280, True)
+        exact = clip.model_copy(update={'start_position_ms': 14240, 'end_position_ms': 14280})
+        single = tmp_path / 'single.part'
+        await VideoClipEncodingTask(program, source, single, exact, frame_start, frame_end).run()
+        output = await asyncio.to_thread(subprocess.check_output, [
+            LIBRARY_PATH['FFmpeg'], '-v', 'error', '-threads', '1', '-i', str(single), '-map', '0:v:0',
+            '-vf', 'crop=2:2:30:30', '-pix_fmt', 'rgb24', '-f', 'rawvideo', '-',
+        ])
+        assert len(output) == 12
+        assert all(output[i + 1] > 100 and output[i] < 12 and output[i + 2] < 12 for i in range(0, len(output), 3))
+
+
 def test_clip_download_name_and_token() -> None:
     """ 添付名の正規化と、異なるトークンでのアクセス拒否を確認する。 """
 
@@ -160,19 +204,53 @@ async def test_clip_completed_metadata_survives_restart_and_expiry(
     )
     original = VideoClipJobs.VideoClipJob(clip, 123)
     await original.path.write_bytes(b'video')
+    await original.thumbnail_path.write_bytes(b'thumbnail')
     await original.metadata_path.write_text(VideoClipJobs.StoredVideoClip(owner_id=123, clip=clip).model_dump_json())
     manager = VideoClipJobs.VideoClipJobs()
     await manager.start()
     try:
         restored = manager.jobs[clip.id]
-        assert restored.owner_id == 123 and restored.clip == clip
+        assert restored.owner_id == 123
+        assert restored.clip == clip.model_copy(update={'custom_filename': True})
         restored.readers = 1
         restored.clip.expires_at = datetime.now(UTC)
         await manager.purge()
         assert await restored.path.is_file() and await restored.metadata_path.is_file()
+        assert await restored.thumbnail_path.is_file()
         restored.readers = 0
         await manager.purge()
         assert not await restored.path.exists() and not await restored.metadata_path.exists()
+        assert not await restored.thumbnail_path.exists()
         assert clip.id not in manager.jobs
     finally:
         await manager.stop()
+
+
+async def test_clip_thumbnail_is_generated_once_and_reused_from_disk(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ 同時取得でも一度だけ生成し、完了後はディスク上の画像を返す。 """
+
+    monkeypatch.setattr(VideoClipJobs, 'CLIP_DIR', tmp_path)
+    clip = VideoClip(
+        id=uuid4().hex, video_id=1, start_position_ms=0, end_position_ms=1000,
+        quality='Standard', filename='test.mp4', state='Completed',
+    )
+    job = VideoClipJobs.VideoClipJob(clip, 123)
+    manager = VideoClipJobs.VideoClipJobs()
+    calls = 0
+
+    async def GenerateThumbnail(*_args: object) -> bytes:
+        nonlocal calls
+        calls += 1
+        await anyio.sleep(0)
+        return b'thumbnail'
+
+    monkeypatch.setattr(VideoClipJobs, 'GenerateClipThumbnail', GenerateThumbnail)
+    assert await asyncio.gather(manager.thumbnail(job), manager.thumbnail(job)) == [b'thumbnail'] * 2
+    assert calls == 1 and job.readers == 0
+    assert job.thumbnail_task is not None and job.thumbnail_task.result() is True
+    await job.thumbnail_path.write_bytes(b'cached')
+    assert await manager.thumbnail(job) == b'cached'
+    assert calls == 1

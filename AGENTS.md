@@ -1,6 +1,7 @@
 # AGENTS.md
 
 ## プロジェクト固有の注意事項
+- 録画切り抜き機能の改修時は [技術仕様](docs/recorded-video-clip/DESIGN.md) を参照してください。今後の作業記録は同機能のドキュメント配下で管理してください。
 
 - yarn や uv はそれぞれ `client/` と `server/` のディレクトリに移動した状態で実行してください。ルートディレクトリにはパッケージ管理系のファイルは一切配置していません。
 - `client/package.json` の mpeg2toh264 Git pin を更新するときは、`client/` で `yarn cache clean mpeg2toh264` を実行してから依存関係を再インストールしてください。yarn v1 は Git のコミットが変わっても同じパッケージ名とバージョンのキャッシュを再利用するため、古い JavaScript や型定義が残ります。

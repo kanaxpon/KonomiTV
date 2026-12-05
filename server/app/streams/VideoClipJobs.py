@@ -6,6 +6,7 @@ import secrets
 import shutil
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from fractions import Fraction
 from pathlib import Path
 from uuid import uuid4
 
@@ -22,10 +23,12 @@ from app.streams.VideoClipEncodingTask import (
     VideoClipEncodingError,
     VideoClipEncodingTask,
 )
+from app.streams.VideoClipThumbnail import GenerateClipThumbnail
 
 
 CLIP_DIR = DATA_DIR / f'video-clips{TEST_SUFFIX}'
 DOWNLOAD_COOKIE = 'konomitv_clip_download'
+PLAYBACK_COOKIE = 'konomitv_clip_playback'
 DOWNLOAD_SECONDS = 300
 RETENTION = timedelta(hours=24)
 MAX_CLIP_STORAGE_BYTES = 64 * 1024**3
@@ -34,16 +37,22 @@ MAX_CLIP_STORAGE_BYTES = 64 * 1024**3
 class StoredVideoClip(BaseModel):
     owner_id: int
     clip: VideoClip
+    source_hash: str | None = None
 
 
 @dataclass
 class VideoClipJob:
     clip: VideoClip
     owner_id: int
+    frame_start: tuple[int, Fraction] | None = None
+    frame_end: tuple[int, Fraction] | None = None
     task: asyncio.Task[None] | None = None
     started: bool = False
     readers: int = 0
     removing: bool = False
+    source_hash: str | None = None
+    thumbnail_task: asyncio.Task[bool] | None = None
+    playback_token_hash: str | None = None
     download_token_hash: str | None = None
     download_expires_at: datetime | None = None
 
@@ -55,6 +64,22 @@ class VideoClipJob:
     @property
     def metadata_path(self) -> anyio.Path:
         return self.path.with_suffix('.json')
+
+    @property
+    def thumbnail_path(self) -> anyio.Path:
+        return self.path.with_suffix('.webp')
+
+    def issuePlaybackToken(self) -> str:
+        token = secrets.token_urlsafe(32)
+        self.playback_token_hash = hashlib.sha256(token.encode()).hexdigest()
+        return token
+
+    def acceptsPlaybackToken(self, token: str) -> bool:
+        return (
+            not self.removing and self.clip.state == 'Completed' and self.clip.expires_at is not None
+            and datetime.now(UTC) < self.clip.expires_at
+            and secrets.compare_digest(self.playback_token_hash or '', hashlib.sha256(token.encode()).hexdigest())
+        )
 
     def issueDownloadToken(self) -> str:
         token = secrets.token_urlsafe(32)
@@ -72,10 +97,10 @@ class VideoClipJob:
         return secrets.compare_digest(self.download_token_hash or '', digest)
 
 
-def FormatClipFilename(program: RecordedProgram, request: VideoClipCreateRequest) -> str:
+def FormatClipFilename(program: RecordedProgram | str, request: VideoClipCreateRequest) -> str:
     """
     Args:
-        program: 切り抜く録画番組。
+        program: 切り抜く録画番組、または保存済みの番組名。
         request: ダウンロード名と切り抜き範囲。
     Returns:
         str: Windows と Linux で保存可能な添付ファイル名。
@@ -93,7 +118,8 @@ def FormatClipFilename(program: RecordedProgram, request: VideoClipCreateRequest
         name = name[:-4]
     name = re.sub(r'[<>:"/\\|?*\x00-\x1f\x7f]', '_', name).strip(' .')
     if not name:
-        title = re.sub(r'[<>:"/\\|?*\x00-\x1f\x7f]', '_', program.title).strip(' .') or '録画番組'
+        program_title = program if isinstance(program, str) else program.title
+        title = re.sub(r'[<>:"/\\|?*\x00-\x1f\x7f]', '_', program_title).strip(' .') or '録画番組'
         name = title.encode()[:175].decode(errors='ignore').rstrip(' .') + suffix
     name = name.encode()[:230].decode(errors='ignore').rstrip(' .')
     if ntpath.isreserved(name + '.mp4'):
@@ -113,6 +139,7 @@ class VideoClipJobs:
         # ジョブ ID を所有者・ファイルと結びつける。最初の await までに実行枠を予約する
         self.jobs: dict[str, VideoClipJob] = {}
         self.active = False
+        self.thumbnail_slot = asyncio.Semaphore(1)
         self.cleanup_task: asyncio.Task[None] | None = None
 
     async def start(self) -> None:
@@ -135,7 +162,12 @@ class VideoClipJobs:
                         or clip.expires_at is None or clip.file_size is None
                         or clip.expires_at.tzinfo is None or clip.completed_at.tzinfo is None):
                     continue
-                job = VideoClipJob(clip, stored.owner_id)
+                if clip.custom_filename is None:
+                    request = VideoClipCreateRequest(
+                        start_position_ms=clip.start_position_ms, end_position_ms=clip.end_position_ms, quality=clip.quality,
+                    )
+                    clip.custom_filename = clip.filename != FormatClipFilename(clip.program_title, request)
+                job = VideoClipJob(clip, stored.owner_id, source_hash=stored.source_hash)
                 if await job.path.is_symlink() or not await job.path.is_file():
                     continue
                 if (await job.path.stat()).st_size != clip.file_size:
@@ -161,6 +193,11 @@ class VideoClipJobs:
             if job.task is not None and not job.task.done():
                 self.cancel(job)
                 tasks.append(job.task)
+        thumbnail_tasks = [job.thumbnail_task for job in self.jobs.values() if job.thumbnail_task is not None]
+        for thumbnail_task in thumbnail_tasks:
+            thumbnail_task.cancel()
+        if thumbnail_tasks:
+            await asyncio.gather(*thumbnail_tasks, return_exceptions=True)
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
 
@@ -170,6 +207,8 @@ class VideoClipJobs:
         source: anyio.Path,
         owner_id: int,
         request: VideoClipCreateRequest,
+        frame_start: tuple[int, Fraction] | None = None,
+        frame_end: tuple[int, Fraction] | None = None,
     ) -> VideoClipJob:
         """
         Args:
@@ -191,16 +230,20 @@ class VideoClipJobs:
             stored_size = sum(job.clip.file_size or 0 for job in self.jobs.values() if job.clip.state == 'Completed')
             if free < DISK_RESERVE_BYTES + estimate or stored_size + estimate > MAX_CLIP_STORAGE_BYTES:
                 raise VideoClipEncodingError('InsufficientStorage')
+            filename = FormatClipFilename(program, request)
             clip = VideoClip(
                 id=uuid4().hex,
                 video_id=program.id,
                 start_position_ms=request.start_position_ms,
                 end_position_ms=request.end_position_ms,
                 quality=request.quality,
-                filename=FormatClipFilename(program, request),
+                filename=filename,
                 program_title=program.title,
+                custom_filename=filename != FormatClipFilename(
+                    program, request.model_copy(update={'filename': None})),
+                created_at=datetime.now(UTC),
             )
-            job = VideoClipJob(clip, owner_id)
+            job = VideoClipJob(clip, owner_id, frame_start, frame_end, source_hash=program.recorded_video.file_hash)
             self.jobs[clip.id] = job
             job.task = asyncio.create_task(self.run(job, program, source))
             return job
@@ -235,6 +278,7 @@ class VideoClipJobs:
         try:
             await job.path.unlink(missing_ok=True)
             await job.metadata_path.unlink(missing_ok=True)
+            await job.thumbnail_path.unlink(missing_ok=True)
             self.jobs.pop(job.clip.id, None)
         finally:
             job.removing = False
@@ -259,7 +303,7 @@ class VideoClipJobs:
                 raise asyncio.CancelledError
             if await source.resolve(strict=True) != source or not await source.is_file():
                 raise VideoClipEncodingError('InputUnavailable')
-            task = VideoClipEncodingTask(program, Path(source), Path(temporary), job.clip)
+            task = VideoClipEncodingTask(program, Path(source), Path(temporary), job.clip, job.frame_start, job.frame_end)
             async with asyncio.timeout(max(180, (job.clip.end_position_ms - job.clip.start_position_ms) / 100)):
                 await task.run()
             # 非同期ファイル移動とキャンセルが重なった場合も、finally で未公開の成果物を回収する
@@ -273,7 +317,7 @@ class VideoClipJobs:
                 'processed_ms': job.clip.end_position_ms - job.clip.start_position_ms,
             })
             # 完成ファイルと検証済みの管理情報がそろった時点で公開する
-            await temporary_metadata.write_text(StoredVideoClip(owner_id=job.owner_id, clip=completed).model_dump_json(), encoding='utf-8')
+            await temporary_metadata.write_text(StoredVideoClip(owner_id=job.owner_id, clip=completed, source_hash=job.source_hash).model_dump_json(), encoding='utf-8')
             await temporary_metadata.replace(job.metadata_path)
             job.clip = completed
             terminal_state = 'Completed'
@@ -319,12 +363,13 @@ class VideoClipJobs:
 
         # ジョブに紐づかない専用ファイルは再起動前に作成されたもの。現在の処理と同じ ID は保持する
         async for path in anyio.Path(CLIP_DIR).iterdir():
-            match = re.fullmatch(r'([0-9a-f]{32})\.(?:clip|part|json(?:\.tmp)?)', path.name)
+            match = re.fullmatch(r'([0-9a-f]{32})\.(?:clip|part|json(?:\.tmp)?|webp(?:\.tmp)?)', path.name)
             if match is None:
                 continue
             job = self.jobs.get(match[1])
             if job is not None:
-                if job.clip.state not in ('Cancelled', 'Failed'):
+                stale_thumbnail = path.name.endswith('.webp.tmp') and job.thumbnail_task is None
+                if not stale_thumbnail and job.clip.state not in ('Cancelled', 'Failed'):
                     continue
                 if path.suffix == '.clip' and job.removing:
                     continue
@@ -332,6 +377,39 @@ class VideoClipJobs:
                 await path.unlink(missing_ok=True)
             except OSError as error:
                 logging.warning('[VideoClipJobs] Could not remove stale output.', exc_info=error)
+
+    async def thumbnail(self, job: VideoClipJob) -> bytes | None:
+        """ 遅延生成をジョブごとに一度行い、同時リクエストは同じ生成処理を待つ。 """
+        job.readers += 1
+        try:
+            if await job.thumbnail_path.is_file():
+                return await job.thumbnail_path.read_bytes()
+            if job.thumbnail_task is None:
+                job.readers += 1
+                job.thumbnail_task = asyncio.create_task(self.generateThumbnail(job))
+            if await asyncio.shield(job.thumbnail_task):
+                return await job.thumbnail_path.read_bytes()
+            return None
+        finally:
+            job.readers -= 1
+
+    async def generateThumbnail(self, job: VideoClipJob) -> bool:
+        """ 同時デコードを抑え、完了したタスクには画像データを残さない。 """
+        temporary = job.thumbnail_path.with_suffix('.webp.tmp')
+        try:
+            async with self.thumbnail_slot:
+                image = await GenerateClipThumbnail(job.clip, job.source_hash, job.path)
+                await temporary.write_bytes(image)
+                await temporary.replace(job.thumbnail_path)
+                return True
+        except Exception as error:
+            logging.warning(f'[VideoClipJobs] Could not generate thumbnail. [clip_id: {job.clip.id}]', exc_info=error)
+            return False
+        finally:
+            try:
+                await temporary.unlink(missing_ok=True)
+            finally:
+                job.readers -= 1
 
     async def cleanupLoop(self) -> None:
         """
