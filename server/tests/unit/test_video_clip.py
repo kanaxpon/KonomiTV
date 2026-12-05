@@ -117,11 +117,25 @@ async def test_clip_preserves_requested_frames_and_audio(
         # 同じフレームを両端に指定すると、そのフレームを1枚だけ出力する。
         program.id = 1
         program.recorded_video.duration = 36
+        program.recorded_video.video_frame_rate = 25
         path = anyio.Path(source)
         window = await GetClipFrames(program, path, 1, 14240)
         chosen = next(frame for frame in window if frame.position_ms == 14240)
         assert chosen.end_ms == 14280
         assert await GetClipFrames(program, path, 1, 14240) == window
+        assert not any(frame.first or frame.last for frame in window)
+        before = window[0]
+        backward = await GetClipFrames(program, path, 1, before.position_ms, -1, before.pts)
+        index = next(i for i, frame in enumerate(backward) if frame.pts == before.pts)
+        assert index > 0 and backward[index - 1].end_ms == before.position_ms
+        after = window[-1]
+        forward = await GetClipFrames(program, path, 1, after.position_ms, 1, after.pts)
+        index = next(i for i, frame in enumerate(forward) if frame.pts == after.pts)
+        assert forward[index + 1].position_ms == after.end_ms
+        first = await GetClipFrames(program, path, 1, 0, -1)
+        last = await GetClipFrames(program, path, 1, 36000, 1)
+        assert first[0].first and first[0].position_ms == 0
+        assert last[-1].last and last[-1].position_ms == 35960
         with pytest.raises(VideoClipEncodingError, match='FrameReferenceExpired'):
             await ResolveClipFrame(chosen.reference, program, path, 2, 14240, False)
         frame_start = await ResolveClipFrame(chosen.reference, program, path, 1, 14240, False)

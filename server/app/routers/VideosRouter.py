@@ -920,6 +920,8 @@ async def VideoClipFramesAPI(
     current_user: Annotated[User, Depends(GetCurrentUser)],
     recorded_program: Annotated[RecordedProgram, Depends(GetRecordedProgram)],
     position_ms: Annotated[int, Query(ge=0)],
+    direction: Annotated[Literal['-1', '0', '1'], Query()] = '0',
+    anchor_pts: Annotated[str | None, Query(pattern=r'^-?\d{1,19}$')] = None,
 ):
     """ 実録画の指定位置付近のフレームを、短時間だけデコードして返す。 """
 
@@ -927,7 +929,8 @@ async def VideoClipFramesAPI(
     if video.status != 'Recorded' or position_ms > round(video.duration * 1000):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, 'InvalidClipRangeOrRecordingStatus')
     source = await ResolveClipSource(recorded_program)
-    task = asyncio.create_task(GetClipFrames(recorded_program, source, current_user.id, position_ms))
+    step_direction: Literal[-1, 0, 1] = -1 if direction == '-1' else 1 if direction == '1' else 0
+    task = asyncio.create_task(GetClipFrames(recorded_program, source, current_user.id, position_ms, step_direction, anchor_pts))
     try:
         while not task.done():
             if await request.is_disconnected():
