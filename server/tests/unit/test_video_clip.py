@@ -224,3 +224,33 @@ async def test_clip_completed_metadata_survives_restart_and_expiry(
         assert clip.id not in manager.jobs
     finally:
         await manager.stop()
+
+
+async def test_clip_thumbnail_is_generated_once_and_reused_from_disk(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ 同時取得でも一度だけ生成し、完了後はディスク上の画像を返す。 """
+
+    monkeypatch.setattr(VideoClipJobs, 'CLIP_DIR', tmp_path)
+    clip = VideoClip(
+        id=uuid4().hex, video_id=1, start_position_ms=0, end_position_ms=1000,
+        quality='Standard', filename='test.mp4', state='Completed',
+    )
+    job = VideoClipJobs.VideoClipJob(clip, 123)
+    manager = VideoClipJobs.VideoClipJobs()
+    calls = 0
+
+    async def GenerateThumbnail(*_args: object) -> bytes:
+        nonlocal calls
+        calls += 1
+        await anyio.sleep(0)
+        return b'thumbnail'
+
+    monkeypatch.setattr(VideoClipJobs, 'GenerateClipThumbnail', GenerateThumbnail)
+    assert await asyncio.gather(manager.thumbnail(job), manager.thumbnail(job)) == [b'thumbnail'] * 2
+    assert calls == 1 and job.readers == 0
+    assert job.thumbnail_task is not None and job.thumbnail_task.result() is True
+    await job.thumbnail_path.write_bytes(b'cached')
+    assert await manager.thumbnail(job) == b'cached'
+    assert calls == 1

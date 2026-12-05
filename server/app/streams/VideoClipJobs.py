@@ -51,7 +51,7 @@ class VideoClipJob:
     readers: int = 0
     removing: bool = False
     source_hash: str | None = None
-    thumbnail_task: asyncio.Task[bytes | None] | None = None
+    thumbnail_task: asyncio.Task[bool] | None = None
     playback_token_hash: str | None = None
     download_token_hash: str | None = None
     download_expires_at: datetime | None = None
@@ -387,22 +387,24 @@ class VideoClipJobs:
             if job.thumbnail_task is None:
                 job.readers += 1
                 job.thumbnail_task = asyncio.create_task(self.generateThumbnail(job))
-            return await asyncio.shield(job.thumbnail_task)
+            if await asyncio.shield(job.thumbnail_task):
+                return await job.thumbnail_path.read_bytes()
+            return None
         finally:
             job.readers -= 1
 
-    async def generateThumbnail(self, job: VideoClipJob) -> bytes | None:
-        """ 同時に複数の録画の画像をデコードしないようにする。 """
+    async def generateThumbnail(self, job: VideoClipJob) -> bool:
+        """ 同時デコードを抑え、完了したタスクには画像データを残さない。 """
         temporary = job.thumbnail_path.with_suffix('.webp.tmp')
         try:
             async with self.thumbnail_slot:
                 image = await GenerateClipThumbnail(job.clip, job.source_hash, job.path)
                 await temporary.write_bytes(image)
                 await temporary.replace(job.thumbnail_path)
-                return image
+                return True
         except Exception as error:
             logging.warning(f'[VideoClipJobs] Could not generate thumbnail. [clip_id: {job.clip.id}]', exc_info=error)
-            return None
+            return False
         finally:
             try:
                 await temporary.unlink(missing_ok=True)
