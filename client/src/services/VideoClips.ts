@@ -73,6 +73,10 @@ class VideoClips {
         return {High: '高画質', Standard: '標準画質', Low: '低画質'}[quality];
     }
 
+    static formatSize(bytes: number): string {
+        return Utils.formatBytes(bytes).replace(/([A-Z]+)$/, ' $1');
+    }
+
     static formatPosition(milliseconds: number): string {
         const hours = Math.floor(milliseconds / 3600000);
         const minutes = Math.floor(milliseconds / 60000) % 60;

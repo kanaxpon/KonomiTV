@@ -11,11 +11,19 @@
                         {name: 'ビデオをみる', path: '/videos/'},
                         {name: '切り抜き一覧', path: '/videos/clips/', disabled: true},
                     ]" />
-                    <div class="video-clips-page__header d-flex flex-wrap align-center ga-2">
-                        <h2 class="video-clips-page__title mr-auto">切り抜き一覧</h2>
-                        <v-btn variant="text" color="text" :loading="isLoading" @click="refresh">
-                            <Icon icon="fluent:arrow-clockwise-16-regular" width="18px" />
-                            <span class="ml-1">更新</span>
+                    <div class="video-clips-page__header d-flex align-center ga-1">
+                        <v-btn to="/videos/" icon variant="text" size="44" color="text"
+                            class="video-clips-page__back" aria-label="ビデオをみるに戻る">
+                            <Icon icon="fluent:chevron-left-20-regular" width="20px" />
+                        </v-btn>
+                        <h2 class="video-clips-page__title text-no-wrap">切り抜き一覧</h2>
+                        <span v-if="library !== null" class="text-caption text-text-darken-1 text-no-wrap" role="status">
+                            {{selectionMode ? `${selectedIds.length}件選択中` : `${library.clips.length}件`}}
+                        </span>
+                        <v-spacer />
+                        <v-btn variant="text" color="text" icon size="44" :loading="isLoading" aria-label="更新"
+                            v-ftooltip.bottom="'更新'" @click="refresh">
+                            <Icon icon="fluent:arrow-clockwise-16-regular" width="19px" />
                         </v-btn>
                     </div>
                     <v-alert v-if="requiresLogin" color="warning" variant="tonal">
@@ -24,24 +32,35 @@
                     </v-alert>
                     <v-alert v-else-if="loadError !== null" color="error" variant="tonal">{{loadError}}</v-alert>
                     <div v-else-if="library !== null">
-                        <div class="d-flex align-center flex-wrap ga-2 px-2 mb-3">
-                            <span class="text-body-2 mr-auto">
-                                {{library.clips.length}} 件 · 合計 {{Utils.formatBytes(library.total_size)}}
+                        <div v-if="!selectionMode" class="video-clips-page__toolbar d-flex align-center ga-1 mb-2">
+                            <span class="video-clips-page__capacity text-body-2 mr-auto">
+                                合計 <span class="text-no-wrap">{{VideoClips.formatSize(library.total_size)}}</span>
                             </span>
+                            <v-btn variant="text" color="text" height="44" class="px-1 video-clips-page__select"
+                                :disabled="selectableIds.length === 0" @click="selectionMode = true">選択</v-btn>
                             <v-select v-model="sortOrder" :items="sortOptions" aria-label="並び替え"
-                                class="video-clips-page__sort" variant="outlined" density="compact" hide-details />
-                            <v-btn v-if="selectedIds.length > 0" variant="text" color="error"
+                                class="video-clips-page__sort" color="primary" bg-color="background-lighten-1"
+                                variant="solo" rounded="lg" density="comfortable" hide-details />
+                        </div>
+                        <div v-else class="video-clips-page__toolbar d-flex align-center ga-1 mb-2">
+                            <v-spacer />
+                            <v-btn variant="text" color="text" height="44" class="px-2"
+                                :disabled="selectableIds.length === 0" @click="toggleAllSelected">
+                                {{allSelected ? '選択解除' : 'すべて選択'}}
+                            </v-btn>
+                            <v-btn variant="text" color="text" height="44" class="px-2" @click="exitSelection">キャンセル</v-btn>
+                            <v-btn variant="text" color="error" height="44" class="px-2" :disabled="selectedIds.length === 0"
                                 @click="confirmIds = [...selectedIds]">
                                 <Icon icon="fluent:delete-16-regular" width="18px" />
-                                <span class="ml-1">{{selectedIds.length}} 件を削除</span>
+                                <span class="ml-1">削除</span>
                             </v-btn>
                         </div>
                         <v-sheet color="background-lighten-1" rounded="lg" class="overflow-hidden">
                             <p v-if="library.clips.length === 0" class="text-body-2 text-center text-text-darken-1 pa-6">
-                                まだ切り抜きがありません。録画再生画面から MP4に書き出せます。
+                                まだ切り抜きがありません。録画再生画面からMP4に書き出せます。
                             </p>
                             <VideoClipCard v-for="item in sortedClips" :key="item.id" :clip="item"
-                                :selected="selectedIds.includes(item.id)" class="video-clips-page__item"
+                                :selection-mode="selectionMode" :selected="selectedIds.includes(item.id)" class="video-clips-page__item"
                                 @update:selected="selectClip(item.id, $event)" @save="saveClip = item"
                                 @play="playClip = item" @details="detailsClip = item" @remove="confirmIds = [item.id]" />
                         </v-sheet>
@@ -73,7 +92,7 @@
                 </v-card-actions>
             </v-card>
         </v-dialog>
-        <v-dialog :model-value="detailsClip !== null" max-width="480"
+        <v-dialog :model-value="detailsClip !== null" max-width="480" scrollable
             @update:model-value="(shown) => { if (!shown) detailsClip = null; }">
             <v-card>
                 <v-card-title class="d-flex justify-center pt-6 font-weight-bold">ファイル情報</v-card-title>
@@ -84,7 +103,18 @@
                     <div>{{detailsClip.filename}}</div>
                     <div class="mt-2">
                         MP4 · {{VideoClips.formatQuality(detailsClip.quality)}}
-                        <template v-if="detailsClip.file_size !== null"> · {{Utils.formatBytes(detailsClip.file_size)}}</template>
+                        <template v-if="detailsClip.file_size !== null"> · {{VideoClips.formatSize(detailsClip.file_size)}}</template>
+                    </div>
+                    <div class="mt-2">
+                        範囲：{{VideoClips.formatPosition(detailsClip.start_position_ms)}} –
+                        {{VideoClips.formatPosition(detailsClip.end_position_ms)}}
+                    </div>
+                    <div>再生時間：{{VideoClips.formatPosition(detailsClip.duration_ms ?? detailsClip.end_position_ms - detailsClip.start_position_ms)}}</div>
+                    <div v-if="detailsClip.completed_at">
+                        書き出し日時：{{dayjs(detailsClip.completed_at).format('YYYY/MM/DD HH:mm:ss')}}
+                    </div>
+                    <div v-if="detailsClip.state === 'Completed' && detailsClip.expires_at">
+                        保存期限：{{dayjs(detailsClip.expires_at).format('YYYY/MM/DD HH:mm:ss')}}
                     </div>
                 </v-card-text>
                 <v-card-actions class="pt-4 px-6 pb-6">
@@ -141,6 +171,8 @@ const requiresLogin = ref(false);
 const loadError = ref<string | null>(null);
 const isLoading = ref(false);
 const isDeleting = ref(false);
+const selectionMode = ref(false);
+const selectableIds = computed(() => library.value?.clips.filter((clip) => clip.state === 'Completed').map((clip) => clip.id) ?? []);
 const selectedIds = ref<string[]>([]);
 const confirmIds = ref<string[]>([]);
 const saveClip = ref<IVideoClip | null>(null);
@@ -171,8 +203,21 @@ const sortedClips = computed(() => {
     });
 });
 
+const allSelected = computed(() => selectableIds.value.length > 0 && selectedIds.value.length === selectableIds.value.length);
+
 function selectClip(id: string, selected: boolean) {
-    selectedIds.value = selected ? [...selectedIds.value, id] : selectedIds.value.filter((item) => item !== id);
+    if (!selectionMode.value || !selectableIds.value.includes(id)) return;
+    if (selected && !selectedIds.value.includes(id)) selectedIds.value = [...selectedIds.value, id];
+    else if (!selected) selectedIds.value = selectedIds.value.filter((item) => item !== id);
+}
+
+function toggleAllSelected() {
+    selectedIds.value = allSelected.value ? [] : [...selectableIds.value];
+}
+
+function exitSelection() {
+    selectionMode.value = false;
+    selectedIds.value = [];
 }
 
 watch(playClip, async (clip, _, onCleanup) => {
@@ -237,6 +282,7 @@ async function remove() {
         if (result.deleted_ids.length > 0) Message.success(`${result.deleted_ids.length} 件の切り抜きを削除しました。`);
         if (result.unavailable_ids.length > 0) Message.warning('削除できない動画があります。再生・ダウンロード中の動画は終了後に再度お試しください。');
         confirmIds.value = [];
+        if (result.unavailable_ids.length === 0) exitSelection();
         await refresh();
     } catch (error) {
         if (mounted && token === Utils.getAccessToken()) {
@@ -249,7 +295,7 @@ async function remove() {
 
 watch(() => userStore.is_logged_in, () => {
     library.value = null;
-    selectedIds.value = [];
+    exitSelection();
     confirmIds.value = [];
     saveClip.value = null;
     detailsClip.value = null;
@@ -285,24 +331,59 @@ onBeforeUnmount(() => {
         min-width: 0;
     }
 
-    &__header {
-        @include smartphone-vertical {
-            padding-inline: 8px;
-        }
+    &__header,
+    &__toolbar {
+        padding-inline: 8px;
     }
 
     &__title {
         font-size: 24px;
-        padding-block: 8px 20px;
+
         @include smartphone-vertical {
-            font-size: 22px;
-            padding-bottom: 16px;
+            font-size: 20px;
         }
     }
 
+    &__back {
+        display: none;
+
+        @include smartphone-vertical {
+            display: inline-flex;
+            margin-left: -8px;
+        }
+
+        @include smartphone-horizontal {
+            display: inline-flex;
+        }
+    }
+
+    &__capacity {
+        min-width: 0;
+        overflow-wrap: anywhere;
+    }
+
+    &__select {
+        min-width: 44px;
+    }
+
     &__sort {
-        flex: 0 1 192px;
-        min-width: 128px;
+        flex: 0 1 168px;
+        min-width: 148px;
+
+        :deep(.v-field__input) {
+            font-size: 14px;
+            padding-block: 6px;
+            min-height: unset;
+        }
+
+        @include smartphone-vertical-short {
+            flex-basis: 148px;
+
+            :deep(.v-field) {
+                --v-field-padding-start: 8px;
+                --v-field-padding-end: 8px;
+            }
+        }
     }
 
     &__player {
