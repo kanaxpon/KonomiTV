@@ -185,7 +185,7 @@ const sortOrder = ref<'newest' | 'oldest' | 'size' | 'duration'>('newest');
 const sortOptions = [
     {title: '新しい順', value: 'newest'},
     {title: '古い順', value: 'oldest'},
-    {title: 'ファイルサイズ順', value: 'size'},
+    {title: '容量順', value: 'size'},
     {title: '再生時間順', value: 'duration'},
 ];
 
