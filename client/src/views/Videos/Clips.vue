@@ -11,28 +11,23 @@
                         {name: 'ビデオをみる', path: '/videos/'},
                         {name: '切り抜き一覧', path: '/videos/clips/', disabled: true},
                     ]" />
-                    <div class="video-clips-page__header d-flex align-center ga-1">
-                        <v-btn to="/videos/" icon variant="text" size="44" color="text"
-                            class="video-clips-page__back" aria-label="ビデオをみるに戻る">
-                            <Icon icon="fluent:chevron-left-20-regular" width="20px" />
-                        </v-btn>
-                        <h2 class="video-clips-page__title text-no-wrap">切り抜き一覧</h2>
-                        <span v-if="library !== null" class="text-caption text-text-darken-1 text-no-wrap" role="status">
-                            {{selectionMode ? `${selectedIds.length}件選択中` : `${library.clips.length}件`}}
-                        </span>
-                        <v-spacer />
-                        <v-btn variant="text" color="text" icon size="44" :loading="isLoading" aria-label="更新"
-                            v-ftooltip.bottom="'更新'" @click="refresh">
-                            <Icon icon="fluent:arrow-clockwise-16-regular" width="19px" />
-                        </v-btn>
-                    </div>
-                    <v-alert v-if="requiresLogin" color="warning" variant="tonal">
-                        切り抜きを管理するにはログインしてください。
-                        <v-btn to="/login/" variant="text" color="text">ログイン</v-btn>
-                    </v-alert>
-                    <v-alert v-else-if="loadError !== null" color="error" variant="tonal">{{loadError}}</v-alert>
-                    <div v-else-if="library !== null">
-                        <div v-if="!selectionMode" class="video-clips-page__toolbar d-flex align-center ga-1 mb-2">
+                    <div class="video-clips-page__heading">
+                        <div class="video-clips-page__header d-flex align-center ga-1">
+                            <v-btn to="/videos/" icon variant="text" size="44" color="text"
+                                class="video-clips-page__back" aria-label="ビデオをみるに戻る">
+                                <Icon icon="fluent:chevron-left-20-regular" width="20px" />
+                            </v-btn>
+                            <h2 class="video-clips-page__title text-no-wrap">切り抜き一覧</h2>
+                            <span v-if="library !== null" class="video-clips-page__count text-caption text-text-darken-1 text-no-wrap" role="status">
+                                {{selectionMode ? `${selectedIds.length}件選択中` : `${library.clips.length}件`}}
+                            </span>
+                            <v-spacer />
+                            <v-btn variant="text" color="text" icon size="44" :loading="isLoading" aria-label="更新"
+                                v-ftooltip.bottom="'更新'" @click="refresh">
+                                <Icon icon="fluent:arrow-clockwise-16-regular" width="19px" />
+                            </v-btn>
+                        </div>
+                        <div v-if="library !== null && !requiresLogin && loadError === null && !selectionMode" class="video-clips-page__toolbar d-flex align-center ga-1 mb-2">
                             <span class="video-clips-page__capacity text-body-2 mr-auto">
                                 合計 <span class="text-no-wrap">{{VideoClips.formatSize(library.total_size)}}</span>
                             </span>
@@ -42,7 +37,7 @@
                                 class="video-clips-page__sort" color="primary" bg-color="background-lighten-1"
                                 variant="solo" rounded="lg" density="comfortable" hide-details />
                         </div>
-                        <div v-else class="video-clips-page__toolbar d-flex align-center ga-1 mb-2">
+                        <div v-else-if="selectionMode && !requiresLogin && loadError === null" class="video-clips-page__toolbar d-flex align-center ga-1 mb-2">
                             <v-spacer />
                             <v-btn variant="text" color="text" height="44" class="px-2"
                                 :disabled="selectableIds.length === 0" @click="toggleAllSelected">
@@ -55,16 +50,21 @@
                                 <span class="ml-1">削除</span>
                             </v-btn>
                         </div>
-                        <v-sheet color="background-lighten-1" rounded="lg" class="overflow-hidden">
-                            <p v-if="library.clips.length === 0" class="text-body-2 text-center text-text-darken-1 pa-6">
-                                まだ切り抜きがありません。録画再生画面からMP4に書き出せます。
-                            </p>
-                            <VideoClipCard v-for="item in sortedClips" :key="item.id" :clip="item"
-                                :selection-mode="selectionMode" :selected="selectedIds.includes(item.id)" class="video-clips-page__item"
-                                @update:selected="selectClip(item.id, $event)" @save="saveClip = item"
-                                @play="playClip = item" @details="detailsClip = item" @remove="confirmIds = [item.id]" />
-                        </v-sheet>
                     </div>
+                    <v-alert v-if="requiresLogin" color="warning" variant="tonal">
+                        切り抜きを管理するにはログインしてください。
+                        <v-btn to="/login/" variant="text" color="text">ログイン</v-btn>
+                    </v-alert>
+                    <v-alert v-else-if="loadError !== null" color="error" variant="tonal">{{loadError}}</v-alert>
+                    <v-sheet v-else-if="library !== null" color="background-lighten-1" rounded="lg" class="overflow-hidden">
+                        <p v-if="library.clips.length === 0" class="text-body-2 text-center text-text-darken-1 pa-6">
+                            まだ切り抜きがありません。録画再生画面からMP4に書き出せます。
+                        </p>
+                        <VideoClipCard v-for="item in sortedClips" :key="item.id" :clip="item"
+                            :selection-mode="selectionMode" :selected="selectedIds.includes(item.id)" class="video-clips-page__item"
+                            @update:selected="selectClip(item.id, $event)" @save="saveClip = item"
+                            @play="playClip = item" @details="detailsClip = item" @remove="confirmIds = [item.id]" />
+                    </v-sheet>
                     <v-progress-linear v-else-if="isLoading" indeterminate color="secondary" />
                 </div>
             </div>
@@ -386,6 +386,59 @@ onBeforeUnmount(() => {
         }
     }
 
+    // 録画番組一覧と同じ余白と操作欄の高さで、横幅が十分な場合はヘッダーを 1 行にまとめる。
+    @media (width > 960px) {
+        &__heading {
+            display: flex;
+            align-items: center;
+            min-height: 64px;
+        }
+
+        &__header,
+        &__toolbar {
+            padding-inline: 0;
+            margin-bottom: 0 !important;
+        }
+
+        &__header {
+            flex: 1 1 auto;
+            min-width: 0;
+            gap: 0 !important;
+        }
+
+        &__title {
+            padding: 8px 0 20px;
+        }
+
+        &__count {
+            margin-left: 12px;
+            padding-bottom: 4px;
+            font-size: 14px !important;
+        }
+
+        &__toolbar {
+            flex-shrink: 0;
+        }
+
+        &__capacity {
+            color: rgb(var(--v-theme-text-darken-1));
+        }
+
+        &__sort {
+            flex: 0 0 152px;
+            margin-left: 12px;
+
+            :deep(.v-field) {
+                padding-right: 4px !important;
+            }
+
+            :deep(.v-field__input) {
+                padding-left: 12px !important;
+                padding-right: 0 !important;
+            }
+        }
+    }
+
     &__player {
         display: block;
         width: 100%;
@@ -395,6 +448,22 @@ onBeforeUnmount(() => {
 
     &__item + &__item {
         border-top: 1px solid rgb(var(--v-theme-background-lighten-2));
+
+        @media (width > 960px) {
+            border-top: 0;
+        }
+    }
+
+    &__item:not(:last-child)::after {
+        @media (width > 960px) {
+            position: absolute;
+            right: 16px;
+            bottom: 0;
+            left: 16px;
+            border-bottom: 1px solid rgb(var(--v-theme-background-lighten-2));
+            content: "";
+            pointer-events: none;
+        }
     }
 
 }
