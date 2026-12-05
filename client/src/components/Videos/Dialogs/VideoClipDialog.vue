@@ -31,7 +31,7 @@
                         <div class="d-flex justify-center align-center mx-auto mb-2 clip-editor__playback" role="group" aria-label="プレビュー操作"
                             @keydown="onFrameKeydown">
                             <v-btn variant="text" color="text" height="44" class="px-2" aria-label="前のフレーム"
-                                :disabled="currentFrame?.first === true || (currentFrame === null && playheadMs === 0)"
+                                :disabled="currentFrame?.first === true"
                                 @click="stepFrame(-1)">
                                 <Icon icon="fluent:chevron-left-16-regular" width="18px" />
                                 <span class="ml-1">−1コマ</span>
@@ -42,7 +42,7 @@
                                 <span class="ml-1">{{previewPlaying ? '一時停止' : '範囲を再生'}}</span>
                             </v-btn>
                             <v-btn variant="text" color="text" height="44" class="px-2" aria-label="次のフレーム"
-                                :disabled="currentFrame?.last === true || (currentFrame === null && playheadMs >= durationMs)"
+                                :disabled="currentFrame?.last === true"
                                 @click="stepFrame(1)">
                                 <Icon icon="fluent:chevron-right-16-regular" width="18px" />
                                 <span class="ml-1">＋1コマ</span>
@@ -228,7 +228,7 @@ watch(() => isFindingFrame.value || isPreviewLoading.value, (loading, _, onClean
 });
 let frameWindow: IVideoClipFrame[] = [];
 let frameRequest: AbortController | null = null;
-let queuedSteps = 0;
+const queuedSteps: Array<-1 | 1> = [];
 const startFrame = ref<string>();
 const endFrame = ref<string>();
 const quality = ref<VideoClipQuality>('Standard');
@@ -335,7 +335,7 @@ function clearFramePreview() {
     frameRequest = null;
     frameWindow = [];
     currentFrame.value = null;
-    queuedSteps = 0;
+    queuedSteps.length = 0;
     isFindingFrame.value = false;
 }
 
@@ -368,36 +368,39 @@ function onFrameKeydown(event: KeyboardEvent) {
 async function stepFrame(direction: -1 | 0 | 1) {
     pauseRangePreview();
     previewError.value = false;
-    let seeking = direction === 0;
-    queuedSteps = Math.max(-12, Math.min(12, queuedSteps + direction));
+    if (direction !== 0) queuedSteps.push(direction);
     if (frameRequest !== null) return;
     const controller = new AbortController();
     frameRequest = controller;
+    let step: -1 | 0 | 1 | undefined = direction === 0 ? 0 : queuedSteps.shift();
     try {
-        while ((seeking || queuedSteps !== 0) && !controller.signal.aborted) {
+        while (step !== undefined && !controller.signal.aborted) {
             const current = currentFrame.value;
+            if ((step === -1 && current?.first) || (step === 1 && current?.last)) {
+                step = queuedSteps.shift();
+                continue;
+            }
             const index = current === null ? -1 : frameWindow.findIndex((frame) => frame.pts === current.pts);
-            let next = index < 0 ? undefined : frameWindow[index + Math.sign(queuedSteps)];
+            let next = index < 0 ? undefined : frameWindow[index + step];
             if (next === undefined) {
-                if (!seeking && (queuedSteps < 0 ? current?.first : current?.last)) break;
                 isFindingFrame.value = true;
                 const anchor = current?.position_ms ?? playheadMs.value;
-                const frames = await VideoClips.getFrames(props.program.id, anchor, controller.signal);
+                const frames = await VideoClips.getFrames(props.program.id, anchor, step, current?.pts, controller.signal);
                 if (controller.signal.aborted) return;
                 frameWindow = frames;
                 const nearest = current === null
                     ? frames.findLastIndex((frame) => frame.position_ms <= anchor)
                     : frames.findIndex((frame) => frame.pts === current.pts);
-                if (current !== null && nearest === -1) throw new Error('同じ映像のフレームを確認できませんでした。');
-                if (!seeking && queuedSteps === 0) break;
-                next = frames[nearest + (seeking ? 0 : Math.sign(queuedSteps))] ?? (current === null ? frames[Math.max(0, nearest)] : undefined);
-                if (next === undefined) {
-                    if (seeking) throw new Error('この位置のフレームを取得できませんでした。');
-                    break;
+                if (nearest === -1 && (current !== null || !frames[0]?.first)) {
+                    throw new Error('基準となるフレームを確認できませんでした。');
                 }
+                const frame = frames[Math.max(0, nearest)];
+                next = frames[Math.max(0, nearest) + step];
+                // 録画端では最後に取得できたコマを表示し、そこから先の操作だけ無効化する
+                if (next === undefined && ((step === -1 && frame?.first) || (step === 1 && frame?.last))) next = frame;
+                if (next === undefined) throw new Error('隣接するフレームを取得できませんでした。');
             }
-            if (!seeking) queuedSteps -= Math.sign(queuedSteps);
-            seeking = false;
+            step = queuedSteps.shift();
             currentFrame.value = next;
             displayedFrame.value = next;
             isPreviewVisible.value = false;
@@ -412,7 +415,7 @@ async function stepFrame(direction: -1 | 0 | 1) {
     } finally {
         if (frameRequest === controller) {
             frameRequest = null;
-            queuedSteps = 0;
+            queuedSteps.length = 0;
             isFindingFrame.value = false;
         }
     }
@@ -490,7 +493,7 @@ function preview() {
     const video = rangeVideo.value;
     if (range.value === null || video === null) return;
     previewError.value = false;
-    frameRequest?.abort();
+    clearFramePreview();
     const [start, end] = range.value.map((ms) => ms / 1000);
     // 同じ番号のセグメントでも、別のキーフレームからエンコードを開始すると音声・映像の先頭 PTS が異なる。
     // 再生を続けるために取得が必要なら、以前の MediaSource に別の時刻基準のデータを追加せず、新しいセッションを使う。

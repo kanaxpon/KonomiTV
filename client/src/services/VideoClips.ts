@@ -105,9 +105,11 @@ class VideoClips {
         return response.data;
     }
 
-    static async getFrames(videoId: number, positionMs: number, signal: AbortSignal): Promise<IVideoClipFrame[]> {
+    static async getFrames(
+        videoId: number, positionMs: number, direction: -1 | 0 | 1, anchorPTS: string | undefined, signal: AbortSignal,
+    ): Promise<IVideoClipFrame[]> {
         const response = await APIClient.get<IVideoClipFrame[]>(`/videos/${videoId}/clips/frames`, {
-            params: {position_ms: positionMs}, signal,
+            params: {position_ms: positionMs, direction, anchor_pts: anchorPTS}, signal,
         });
         if (response.type === 'error') {
             throw VideoClips.getError(response, 'この位置のフレームを取得できませんでした。');
